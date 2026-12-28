@@ -11,7 +11,7 @@ param(
     [string]$ReleaseTag = "20261210",
     [string]$AssetName = "mpv-dev-x86_64-20261210-git-afd386480c.7z",
     [string]$ExpectedArchiveSha256 = "9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5",
-    [string]$ExpectedDllSha256 = "8679935fa6652c4f32edad39217c66b47c46e6bf9486154d3fc9db5cb721a43d"
+    [string]$ExpectedDllSha256 = "0cdea144d82472c0fa7b74e6184d30cbea123d2bcad9f4f8dec9bded4fccb62a"
 )
 
 $ErrorActionPreference = 'Stop'
