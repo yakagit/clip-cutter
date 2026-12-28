@@ -500,7 +500,7 @@ public sealed class AuditRegressionTests : IClassFixture<SyntheticMediaFixture>
         psi.ArgumentList.Add("error");
         psi.ArgumentList.Add("-i");
         psi.ArgumentList.Add(videoPath);
-        psi.ArgumentList.Add("-vsync");
+        psi.ArgumentList.Add("-fps_mode");
         psi.ArgumentList.Add("passthrough");
         psi.ArgumentList.Add("-f");
         psi.ArgumentList.Add("rawvideo");
@@ -513,7 +513,9 @@ public sealed class AuditRegressionTests : IClassFixture<SyntheticMediaFixture>
         var errTask = proc.StandardError.ReadToEndAsync();
         proc.StandardOutput.BaseStream.CopyTo(ms);
         proc.WaitForExit();
-        _ = errTask.GetAwaiter().GetResult();
+        var stderr = errTask.GetAwaiter().GetResult();
+        if (proc.ExitCode != 0)
+            throw new InvalidOperationException($"DecodeBarcodedFrames ffmpeg failed ({proc.ExitCode}): {stderr}");
 
         var raw = ms.ToArray();
         var count = raw.Length / frameSize;

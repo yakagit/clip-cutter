@@ -6,6 +6,13 @@ namespace ClipCutter.Tests;
 
 public sealed class ExportArgumentBuilderTests
 {
+    private static HardwareCapabilities MakeNvidiaCapabilities() => new(
+        PreferredVendor: GpuVendor.Nvidia,
+        SupportsCudaPipeline: true,
+        AvailableEncoders: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "h264_nvenc", "hevc_nvenc", "av1_nvenc", "libx264", "libx265" },
+        VerifiedEncoders: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "h264_nvenc", "hevc_nvenc", "av1_nvenc", "libx264", "libx265" },
+        SummaryText: "NVIDIA NVENC (test)");
+
     private static VideoInfo MakeSampleVideo(int audioCount = 2)
     {
         var tracks = Enumerable.Range(0, audioCount)
@@ -63,7 +70,7 @@ public sealed class ExportArgumentBuilderTests
             AudioMode = AudioExportMode.MixAll
         };
 
-        var built = ExportArgumentBuilder.Build(video, opts);
+        var built = ExportArgumentBuilder.Build(video, opts, capabilities: MakeNvidiaCapabilities());
         Assert.Equal(VideoPipelineMode.CudaFull, built.PipelineMode);
         Assert.Contains("-hwaccel", built.Arguments);
         Assert.Contains("cuda", built.Arguments);
@@ -87,7 +94,7 @@ public sealed class ExportArgumentBuilderTests
             Preset = ExportPreset.Compact1080p
         };
 
-        var built = ExportArgumentBuilder.Build(video, opts);
+        var built = ExportArgumentBuilder.Build(video, opts, capabilities: MakeNvidiaCapabilities());
         Assert.Equal(VideoPipelineMode.CudaFull, built.PipelineMode);
         Assert.Equal(1080, built.TargetHeight);
         Assert.Contains(built.Arguments, a => a.StartsWith("scale_cuda=-2:1080", StringComparison.Ordinal));
