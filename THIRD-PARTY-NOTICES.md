@@ -1,0 +1,40 @@
+# Third-Party Software Notices and Licenses
+
+Clip Cutter itself is licensed under the **MIT License** (see [LICENSE](LICENSE)).
+
+Binary distributions of Clip Cutter (Windows Installer and Portable ZIP) include or dynamically interface with the following third-party components.
+
+---
+
+## 1. .NET Runtime and Libraries
+- **Project:** [.NET](https://github.com/dotnet/runtime)
+- **License:** MIT License
+- **Copyright:** .NET Foundation and Contributors
+
+## 2. Avalonia UI & SkiaSharp
+- **Projects:** [Avalonia](https://github.com/AvaloniaUI/Avalonia), [SkiaSharp](https://github.com/mono/SkiaSharp), [HarfBuzzSharp](https://github.com/mono/SkiaSharp)
+- **License:** MIT License (Skia engine: BSD-3-Clause; HarfBuzz: Old MIT)
+- **Copyright:** AvaloniaUI OÜ, Microsoft Corporation, Google Inc., and respective contributors
+
+## 3. FluentAvaloniaUI
+- **Project:** [FluentAvalonia](https://github.com/amwx/FluentAvalonia)
+- **License:** MIT License
+- **Copyright:** amwx and Contributors
+
+## 4. CommunityToolkit.Mvvm
+- **Project:** [.NET Community Toolkit](https://github.com/CommunityToolkit/dotnet)
+- **License:** MIT License
+- **Copyright:** .NET Foundation and Contributors
+
+## 5. libmpv (`libmpv-2.dll`)
+- **Project:** [mpv](https://github.com/mpv-player/mpv)
+- **Windows Build Source:** [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake)
+- **Pinned Release Tag:** `20261210` (`mpv-dev-x86_64-20261210-git-afd386480c.7z`)
+- **License:** GPLv2+ / LGPLv2.1+ depending on build configuration and linked libraries (see [mpv Copyright](https://github.com/mpv-player/mpv/blob/master/Copyright) and [FFmpeg Legal](https://ffmpeg.org/legal.html)).
+- **Source Code Availability:** Complete build scripts, configuration, and upstream source references for the bundled `libmpv-2.dll` are published at `https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210`. Clip Cutter dynamically loads `libmpv-2.dll` at runtime via its C API. Users may replace `libmpv-2.dll` with their own compatible build via **Settings → Tools & GPU → libmpv-2.dll** or in the application directory.
+- **Note for Binary Distributors:** Standard `shinchiro/mpv-winbuild-cmake` builds include GPL-licensed components (e.g., FFmpeg GPL codecs/filters). When redistributing compiled Clip Cutter packages containing a GPL build of `libmpv-2.dll`, ensure compliance with the applicable GPL obligations (including providing corresponding source code and license texts) or substitute an LGPL-only build of `libmpv-2.dll`.
+
+## 6. FFmpeg and FFprobe (External Dependency — Not Bundled)
+- **Project:** [FFmpeg](https://ffmpeg.org/)
+- **License:** LGPLv2.1+ / GPLv2+ (see [FFmpeg Legal](https://ffmpeg.org/legal.html))
+- **Distribution:** Clip Cutter does **not** bundle `ffmpeg.exe` or `ffprobe.exe`. Users install FFmpeg separately (for example via WinGet `Gyan.FFmpeg`) and Clip Cutter invokes the user's local binaries as separate processes.

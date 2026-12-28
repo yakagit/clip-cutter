@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ClipCutter.Core/ClipCutter.Core.csproj" />
+    <Project Path="src/ClipCutter.Media/ClipCutter.Media.csproj" />
+    <Project Path="src/ClipCutter.App/ClipCutter.App.csproj" />
+    <Project Path="src/ClipCutter.Tests/ClipCutter.Tests.csproj" />
+  </Folder>
+</Solution>

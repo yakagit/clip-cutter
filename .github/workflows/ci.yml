@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Ensure FFmpeg & FFprobe with libx264/aac are available
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "choco install ffmpeg failed ($LASTEXITCODE)" }
+          }
+          ffmpeg -version | Select-Object -First 2
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg -version failed ($LASTEXITCODE)" }
+          ffprobe -version | Select-Object -First 2
+          if ($LASTEXITCODE -ne 0) { throw "ffprobe -version failed ($LASTEXITCODE)" }
+          $encoders = ffmpeg -hide_banner -encoders
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg -encoders failed ($LASTEXITCODE)" }
+          if ($encoders -notmatch '\blibx264\b') { throw "Required encoder libx264 is missing in FFmpeg." }
+          if ($encoders -notmatch '\baac\b') { throw "Required encoder aac is missing in FFmpeg." }
+
+      - name: Download verified libmpv-2.dll
+        run: |
+          .\desktop\scripts\download-libmpv.ps1
+
+      - name: Restore & Build (Release, zero warnings)
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          dotnet build .\desktop\ClipCutter.slnx -c Release --nologo -m:1 --disable-build-servers `
+            -p:TreatWarningsAsErrors=true `
+            -p:RequireLibMpv=true `
+            -p:ClipCutterGitHubRepo=$env:GITHUB_REPOSITORY
+
+      - name: Run Unit & Integration Tests
+        env:
+          CLIPCUTTER_REQUIRE_FFMPEG: '1'
+        run: |
+          dotnet test .\desktop\ClipCutter.slnx -c Release --no-build --nologo --verbosity normal `
+            --logger "trx;LogFileName=test-results.trx" `
+            --results-directory .\TestResults
+
+      - name: Verify TRX Test Execution Count
+        run: |
+          $trx = Get-ChildItem .\TestResults -Filter '*.trx' | Select-Object -First 1
+          if (-not $trx) { throw "No TRX test results file generated." }
+          [xml]$doc = Get-Content $trx.FullName
+          $counters = $doc.TestRun.ResultSummary.Counters
+          $total = [int]$counters.total
+          $passed = [int]$counters.passed
+          $failed = [int]$counters.failed
+          Write-Host "TRX summary: total=$total, passed=$passed, failed=$failed"
+          if ($total -lt 70 -or $failed -ne 0 -or $passed -ne $total) {
+            throw "Unexpected TRX test outcome: total=$total, passed=$passed, failed=$failed"
+          }
+
+      - name: Upload Test Results (TRX)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-trx
+          path: TestResults/*.trx

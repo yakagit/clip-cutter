@@ -1,0 +1,635 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:ClipCutter.ViewModels"
+        xmlns:media="using:ClipCutter.Media"
+        xmlns:controls="using:ClipCutter.Controls"
+        xmlns:models="using:ClipCutter.Core.Models"
+        x:Class="ClipCutter.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="{Binding WindowTitle}"
+        Icon="/Assets/app.ico"
+        Width="1440" Height="880"
+        MinWidth="1120" MinHeight="700"
+        WindowStartupLocation="CenterScreen"
+        DragDrop.AllowDrop="True">
+
+  <Grid RowDefinitions="50,Auto,*,186,28" Background="#12141A">
+
+    <!-- ==================== ROW 0: TOP TOOLBAR ==================== -->
+    <Border Grid.Row="0" Background="#171A22" BorderBrush="#262B38" BorderThickness="0,0,0,1" Padding="14,0">
+      <Grid ColumnDefinitions="Auto,Auto,*,Auto">
+        <!-- Brand + Drawer toggle -->
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+          <Button Classes="pill" Command="{Binding ToggleRecentDrawerCommand}" ToolTip.Tip="Показать / скрыть список видеофайлов">
+            <TextBlock Text="☰ Видео" />
+          </Button>
+          <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+            <Border Width="26" Height="26" CornerRadius="7" Background="#6C5CE7">
+              <TextBlock Text="✂" FontSize="14" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Border>
+            <TextBlock Text="Clip Cutter" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="#F2F4FA" />
+          </StackPanel>
+        </StackPanel>
+
+        <!-- File actions -->
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="18,0,0,0" VerticalAlignment="Center">
+          <Button Classes="pill" Click="OnOpenFileClick" ToolTip.Tip="Открыть видеофайл (Ctrl+O)">
+            <TextBlock Text="📂 Открыть файл" />
+          </Button>
+          <Button Classes="pill" Click="OnBatchAddFilesClick" ToolTip.Tip="Выбрать несколько видео для пакетного сжатия">
+            <TextBlock Text="📦 Пакетное сжатие" />
+          </Button>
+          <Button Classes="pill" Click="OnOpenComposeClick" ToolTip.Tip="Склеить несколько видео в одно или наложить видео поверх видео (PiP)">
+            <TextBlock Text="🧩 Склейка / PiP" />
+          </Button>
+          <Button Classes="pill" Command="{Binding SelectFullVideoForOptimizationCommand}"
+                  IsEnabled="{Binding HasVideo}"
+                  ToolTip.Tip="Сбросить обрезку и сжать весь файл целиком">
+            <TextBlock Text="⚡ Сжать целиком" />
+          </Button>
+        </StackPanel>
+
+        <!-- Active video metadata pill -->
+        <Border Grid.Column="2" HorizontalAlignment="Center" VerticalAlignment="Center"
+                Background="#1F2430" BorderBrush="#2D3346" BorderThickness="1" CornerRadius="6"
+                Padding="10,4" IsVisible="{Binding HasVideo}">
+          <TextBlock Text="{Binding VideoSpecsBadge}" FontSize="12" Foreground="#B8C0D6"
+                     TextTrimming="CharacterEllipsis" MaxWidth="520" />
+        </Border>
+
+        <!-- Right side quick folder + Settings -->
+        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Button Classes="pill" Command="{Binding OpenOutputFolderCommand}" ToolTip.Tip="Открыть папку сохранения готовых видео">
+            <TextBlock Text="📁 Папка вывода" />
+          </Button>
+          <Button Classes="pill" Click="OnOpenSettingsClick" ToolTip.Tip="Настройки активных папок, FFmpeg и GPU">
+            <TextBlock Text="⚙ Настройки" />
+          </Button>
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- ==================== ROW 1: NON-BLOCKING UPDATE BANNER ==================== -->
+    <Border Grid.Row="1" Background="#1E2542" BorderBrush="#4C5FA8" BorderThickness="0,0,0,1" Padding="14,7"
+            IsVisible="{Binding IsUpdateBannerVisible}">
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
+                    ToolTip.Tip="{Binding UpdateReleaseNotesTooltip}">
+          <TextBlock Text="⬆" FontSize="13" Foreground="#8FA8FF" VerticalAlignment="Center" />
+          <TextBlock Text="{Binding UpdateBannerText}" FontSize="12.5" FontWeight="SemiBold" Foreground="#ECF0FF"
+                     VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+        </StackPanel>
+        <Button Grid.Column="1" Classes="accent" Padding="10,4" Command="{Binding OpenUpdateReleaseCommand}"
+                Content="Открыть релиз" />
+        <Button Grid.Column="2" Classes="pill" Padding="10,4" Command="{Binding DismissUpdateBannerCommand}"
+                Content="Позже" />
+        <Button Grid.Column="3" Classes="pill" Padding="10,4" Command="{Binding SkipUpdateVersionCommand}"
+                Content="Пропустить эту версию" />
+      </Grid>
+    </Border>
+
+    <!-- ==================== ROW 2: MAIN WORKSPACE ==================== -->
+    <Grid Grid.Row="2" ColumnDefinitions="Auto,*,360" Margin="10,10,10,6">
+
+      <!-- LEFT DRAWER: Active Video Folders -->
+      <Border Grid.Column="0" Classes="panel" Width="280" Margin="0,0,10,0"
+              IsVisible="{Binding ShowRecentDrawer}">
+        <Grid RowDefinitions="Auto,Auto,Auto,*">
+          <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto" Margin="10,10,10,6">
+            <TextBlock Text="Видеофайлы" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Classes="pill" Padding="7,3" Margin="0,0,4,0"
+                    Click="OnAddActiveFolderClick" ToolTip.Tip="Добавить активную папку с видео (+)">
+              <TextBlock Text="+" FontSize="12" FontWeight="Bold" />
+            </Button>
+            <Button Grid.Column="2" Classes="pill" Padding="7,3" Margin="0,0,4,0"
+                    Click="OnOpenSettingsClick" ToolTip.Tip="Управление активными папками (вложенные папки, вкл/выкл)">
+              <TextBlock Text="⚙" FontSize="11" />
+            </Button>
+            <Button Grid.Column="3" Classes="pill" Padding="7,3"
+                    Command="{Binding RefreshRecentClipsCommand}" ToolTip.Tip="Обновить список">
+              <TextBlock Text="↻" FontSize="12" />
+            </Button>
+          </Grid>
+
+          <TextBox Grid.Row="1" Margin="10,0,10,6"
+                   PlaceholderText="Поиск по имени или папке..."
+                   Text="{Binding RecentSearchQuery}"
+                   FontSize="12" />
+
+          <Grid Grid.Row="2" ColumnDefinitions="*,*" ColumnSpacing="6" Margin="10,0,10,8">
+            <ComboBox Grid.Column="0"
+                      ItemsSource="{Binding FolderFilterOptions}"
+                      SelectedItem="{Binding SelectedFolderFilter}"
+                      HorizontalAlignment="Stretch"
+                      FontSize="11.5"
+                      ToolTip.Tip="Фильтр по активной папке" />
+            <ComboBox Grid.Column="1"
+                      ItemsSource="{Binding SortOrderOptions}"
+                      SelectedItem="{Binding SelectedSortOrder}"
+                      HorizontalAlignment="Stretch"
+                      FontSize="11.5"
+                      ToolTip.Tip="Сортировка видео" />
+          </Grid>
+
+          <ListBox Grid.Row="3"
+                   ItemsSource="{Binding FilteredRecentClips}"
+                   Background="Transparent"
+                   BorderThickness="0"
+                   Padding="6,0,6,8"
+                   SelectionChanged="OnRecentClipSelected">
+            <ListBox.ItemTemplate>
+              <DataTemplate DataType="models:RecentClipItem">
+                <Border Padding="8,6" CornerRadius="6">
+                  <StackPanel Spacing="2">
+                    <TextBlock Text="{Binding FileName}" FontSize="12" FontWeight="Medium"
+                               TextTrimming="CharacterEllipsis" Foreground="#E7EAF3" />
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                      <Border Grid.Column="0" Background="#252B3B" CornerRadius="4" Padding="5,1">
+                        <TextBlock Text="{Binding FolderName}" FontSize="10.5" Foreground="#9AA4BF" />
+                      </Border>
+                      <TextBlock Grid.Column="2" FontSize="11" Foreground="#7E879E">
+                        <Run Text="{Binding SizeDisplay}" />
+                        <Run Text=" · " />
+                        <Run Text="{Binding DateDisplay}" />
+                      </TextBlock>
+                    </Grid>
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </Grid>
+      </Border>
+
+      <!-- CENTER STAGE: Video Viewport + Transport Bar -->
+      <Grid Grid.Column="1" RowDefinitions="*,Auto">
+        <!-- Video Viewport -->
+        <Border Grid.Row="0" Background="#0A0B0E" BorderBrush="#262B38" BorderThickness="1" CornerRadius="10" ClipToBounds="True">
+          <Grid>
+            <media:MpvVideoHost x:Name="VideoHost"
+                                Controller="{Binding Player}"
+                                IsVisible="{Binding HasVideo}" />
+
+            <!-- Empty state / Drag & Drop prompt -->
+            <StackPanel IsVisible="{Binding !HasVideo}"
+                        HorizontalAlignment="Center" VerticalAlignment="Center"
+                        Spacing="12" MaxWidth="420">
+              <Border Width="64" Height="64" CornerRadius="16" Background="#1D2230" HorizontalAlignment="Center">
+                <TextBlock Text="🎬" FontSize="30" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Border>
+              <TextBlock Text="Перетащите видео сюда" FontSize="18" FontWeight="SemiBold"
+                         HorizontalAlignment="Center" Foreground="#EDF0F7" />
+              <TextBlock Text="Поддерживаются любые форматы (.mp4, .mkv, .mov, .avi, .webm, .ts, видео с несколькими аудиодорожками) без конвертации."
+                         FontSize="12.5" Foreground="#8C95AD" TextAlignment="Center" TextWrapping="Wrap" />
+              <Button Classes="accent" Click="OnOpenFileClick" HorizontalAlignment="Center" Margin="0,4,0,0">
+                <TextBlock Text="Открыть видеофайл (Ctrl+O)" />
+              </Button>
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <!-- Transport Controls Bar -->
+        <Border Grid.Row="1" Classes="panel" Margin="0,8,0,0" Padding="10,7">
+          <Grid ColumnDefinitions="Auto,*,Auto">
+            <!-- Left: Play, frame step, In/Out, Loop -->
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+              <Button Classes="accent" Padding="14,6" MinWidth="96"
+                      Command="{Binding TogglePlayPauseCommand}"
+                      IsEnabled="{Binding HasVideo}"
+                      ToolTip.Tip="Воспроизвести / Пауза (Space)">
+                <TextBlock Text="{Binding PlayPauseLabel}" />
+              </Button>
+              <Button Classes="transport" Command="{Binding StepBackwardCommand}" IsEnabled="{Binding HasVideo}" ToolTip.Tip="-1 кадр (,)">
+                <TextBlock Text="◀ 1к" FontSize="12" />
+              </Button>
+              <Button Classes="transport" Command="{Binding StepForwardCommand}" IsEnabled="{Binding HasVideo}" ToolTip.Tip="+1 кадр (.)">
+                <TextBlock Text="1к ▶" FontSize="12" />
+              </Button>
+
+              <Border Width="1" Height="22" Background="#2D3346" Margin="4,0" />
+
+              <Button Classes="transport" Command="{Binding SetInAtPlayheadCommand}" IsEnabled="{Binding HasVideo}" ToolTip.Tip="Начало отрезка здесь (I)">
+                <TextBlock Text="[ In" FontSize="12" Foreground="#B5AAFF" FontWeight="SemiBold" />
+              </Button>
+              <Button Classes="transport" Command="{Binding SetOutAtPlayheadCommand}" IsEnabled="{Binding HasVideo}" ToolTip.Tip="Конец отрезка здесь (O)">
+                <TextBlock Text="Out ]" FontSize="12" Foreground="#B5AAFF" FontWeight="SemiBold" />
+              </Button>
+
+              <ToggleButton Classes="chip" IsChecked="{Binding LoopRangeEnabled}" IsEnabled="{Binding HasVideo}"
+                            ToolTip.Tip="Зациклить воспроизведение внутри отрезка (L)">
+                <TextBlock Text="🔁 Цикл" />
+              </ToggleButton>
+            </StackPanel>
+
+            <!-- Center: Current / Total Timecode -->
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                        HorizontalAlignment="Center" VerticalAlignment="Center">
+              <TextBlock Text="{Binding CurrentTimeText}" FontFamily="Consolas, monospace"
+                         FontSize="15" FontWeight="Bold" Foreground="#FFFFFF" />
+              <TextBlock Text="/" Foreground="#636B82" FontSize="14" VerticalAlignment="Center" />
+              <TextBlock Text="{Binding DurationText}" FontFamily="Consolas, monospace"
+                         FontSize="13.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <!-- Right: Speed & Volume -->
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+              <ToggleButton Classes="chip" Padding="7,4" IsChecked="{Binding IsSpeed05}" Content="0.5×" />
+              <ToggleButton Classes="chip" Padding="7,4" IsChecked="{Binding IsSpeed10}" Content="1×" />
+              <ToggleButton Classes="chip" Padding="7,4" IsChecked="{Binding IsSpeed20}" Content="2×" />
+
+              <Border Width="1" Height="22" Background="#2D3346" Margin="4,0" />
+
+              <Button Classes="transport" Padding="8,5" Command="{Binding ToggleMuteCommand}" Content="{Binding MuteLabel}" />
+              <Slider Width="82" Minimum="0" Maximum="100" Value="{Binding Volume}" VerticalAlignment="Center" />
+            </StackPanel>
+          </Grid>
+        </Border>
+      </Grid>
+
+      <!-- RIGHT PANEL: Export & Optimization (Clipchamp-style) -->
+      <Border Grid.Column="2" Classes="panel" Margin="10,0,0,0">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="12" Margin="14">
+
+            <!-- Header + Mode Badge -->
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="Экспорт и сжатие" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+              <Border Grid.Column="1" Background="#252242" BorderBrush="#4C419E" BorderThickness="1" CornerRadius="5" Padding="7,2">
+                <TextBlock Text="{Binding ModeBadgeText}" FontSize="11" Foreground="#C4BAFF" />
+              </Border>
+            </Grid>
+
+            <!-- Optimize Size Master Toggle -->
+            <Border Classes="card" Padding="12,10">
+              <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Spacing="2">
+                  <TextBlock Text="Оптимизировать размер" FontSize="13" FontWeight="SemiBold" />
+                  <TextBlock Text="Аппаратное сжатие GPU или целевой размер в МиБ" FontSize="11" Foreground="#8C95AD" />
+                </StackPanel>
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding OptimizeSize}" OnContent="" OffContent="" />
+              </Grid>
+            </Border>
+
+            <!-- CASE A: Unoptimized (Stream Copy vs Frame-Accurate HQ) -->
+            <Border Classes="card" Padding="12" IsVisible="{Binding IsUnoptimizedPanelVisible}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Режим без сжатия" FontSize="12" FontWeight="SemiBold" Foreground="#B8C0D6" />
+                <RadioButton GroupName="UnoptMode" IsChecked="{Binding UseStreamCopy}"
+                             Content="Мгновенно (Stream Copy, -c copy)" FontSize="12.5" />
+                <TextBlock Text="За доли секунды без потери качества. Рез по ближайшему ключевому кадру."
+                           FontSize="11" Foreground="#7E879E" Margin="26,-4,0,2" TextWrapping="Wrap" />
+                <RadioButton GroupName="UnoptMode" IsChecked="{Binding IsFrameAccurateUnoptimized}"
+                             Content="Точный рез (высокое качество HQ)" FontSize="12.5" />
+                <TextBlock Text="Покадровая точность границ с высоким битрейтом."
+                           FontSize="11" Foreground="#7E879E" Margin="26,-4,0,0" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+
+            <!-- CASE B: Optimized (Presets vs Target Size MB) -->
+            <StackPanel Spacing="10" IsVisible="{Binding OptimizeSize}">
+              <!-- Mode switcher -->
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                <ToggleButton Grid.Column="0" Classes="chip" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                              IsChecked="{Binding !IsTargetSizeMode}" Content="Пресеты качества" />
+                <ToggleButton Grid.Column="1" Classes="chip" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                              IsChecked="{Binding IsTargetSizeMode}" Content="Под размер (МБ)" />
+              </Grid>
+
+              <!-- Subpanel B1: Presets -->
+              <Border Classes="card" Padding="10" IsVisible="{Binding IsPresetMode}">
+                <StackPanel Spacing="8">
+                  <TextBlock Text="Пресет кодирования" FontSize="11.5" Foreground="#9AA4BF" />
+                  <UniformGrid Columns="2" Rows="3">
+                    <ToggleButton Classes="chip" Margin="2" HorizontalAlignment="Stretch" IsChecked="{Binding IsPresetBalanced}"
+                                  Content="Balanced H.264" ToolTip.Tip="Оптимальный баланс 1440p60 на GPU, открывается везде" />
+                    <ToggleButton Classes="chip" Margin="2" HorizontalAlignment="Stretch" IsChecked="{Binding IsPresetCompact}"
+                                  Content="Compact 1080p" ToolTip.Tip="Лёгкий 1080p для Telegram и Discord" />
+                    <ToggleButton Classes="chip" Margin="2" HorizontalAlignment="Stretch" IsChecked="{Binding IsPresetHevc}"
+                                  Content="HEVC (H.265)" ToolTip.Tip="Компактнее при сохранении 1440p детализации" />
+                    <ToggleButton Classes="chip" Margin="2" HorizontalAlignment="Stretch" IsChecked="{Binding IsPresetAv1}"
+                                  Content="AV1" ToolTip.Tip="Максимальная эффективность сжатия (GPU или CPU)" />
+                    <ToggleButton Classes="chip" Margin="2" HorizontalAlignment="Stretch" IsChecked="{Binding IsPresetHigh}"
+                                  Content="High Quality" ToolTip.Tip="Почти без потерь, архивное качество" />
+                    <ToggleButton Classes="chip" Margin="2" HorizontalAlignment="Stretch" IsChecked="{Binding IsPresetX264}"
+                                  Content="x264 (CPU)" ToolTip.Tip="Программное кодирование CPU" />
+                  </UniformGrid>
+
+                  <TextBlock Text="Ограничение разрешения" FontSize="11.5" Foreground="#9AA4BF" Margin="0,4,0,0" />
+                  <UniformGrid Columns="3">
+                    <ToggleButton Classes="chip" Margin="2" HorizontalAlignment="Stretch" IsChecked="{Binding IsResOriginal}" Content="Оригинал" />
+                    <ToggleButton Classes="chip" Margin="2" HorizontalAlignment="Stretch" IsChecked="{Binding IsRes1080}" Content="1080p" />
+                    <ToggleButton Classes="chip" Margin="2" HorizontalAlignment="Stretch" IsChecked="{Binding IsRes720}" Content="720p" />
+                  </UniformGrid>
+                </StackPanel>
+              </Border>
+
+              <!-- Subpanel B2: Target Size MB -->
+              <Border Classes="card" Padding="10" IsVisible="{Binding IsTargetSizePanelVisible}">
+                <StackPanel Spacing="8">
+                  <TextBlock Text="Целевой размер файла (МиБ = 1024 КБ)" FontSize="11.5" Foreground="#9AA4BF" />
+                  <UniformGrid Columns="3">
+                    <Button Classes="pill" Margin="2" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                            Command="{Binding SetTargetSizePresetCommand}" CommandParameter="10" Content="10 МиБ" />
+                    <Button Classes="pill" Margin="2" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                            Command="{Binding SetTargetSizePresetCommand}" CommandParameter="25" Content="25 МиБ" />
+                    <Button Classes="pill" Margin="2" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                            Command="{Binding SetTargetSizePresetCommand}" CommandParameter="50" Content="50 МиБ" />
+                  </UniformGrid>
+                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" Margin="0,2,0,0">
+                    <TextBlock Text="Целевой размер:" VerticalAlignment="Center" FontSize="12" Foreground="#C9D0E0" />
+                    <TextBox Grid.Column="1" Text="{Binding CustomTargetSizeText}" FontSize="12.5" />
+                    <TextBlock Grid.Column="2" Text="МиБ" VerticalAlignment="Center" FontSize="12" Foreground="#9AA4BF" />
+                  </Grid>
+                  <TextBlock Text="Битрейт и разрешение подбираются автоматически; при превышении выполняется коррекция."
+                             FontSize="11" Foreground="#7E879E" TextWrapping="Wrap" />
+                </StackPanel>
+              </Border>
+            </StackPanel>
+
+            <!-- Live Size Estimate Card -->
+            <Border Background="#1B2530" BorderBrush="#2C4A5E" BorderThickness="1" CornerRadius="8" Padding="11,9">
+              <StackPanel Spacing="3">
+                <TextBlock Text="ПРОГНОЗ РАЗМЕРА" FontSize="10" FontWeight="Bold" Foreground="#5DD5C9" LetterSpacing="0.8" />
+                <TextBlock Text="{Binding SizeEstimateText}" FontSize="12.5" FontWeight="SemiBold"
+                           Foreground="#E8F6F5" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+
+            <!-- Audio Tracks Control -->
+            <Border Classes="card" Padding="10" IsVisible="{Binding HasAnyAudioTracks}">
+              <StackPanel Spacing="6">
+                <TextBlock Text="Аудиодорожки" FontSize="12" FontWeight="SemiBold" Foreground="#C9D0E0" />
+                <UniformGrid Columns="3">
+                  <ToggleButton Classes="chip" Margin="2" Padding="6,5" HorizontalAlignment="Stretch"
+                                IsChecked="{Binding IsAudioMixAll}" Content="Микс всех" />
+                  <ToggleButton Classes="chip" Margin="2" Padding="6,5" HorizontalAlignment="Stretch"
+                                IsChecked="{Binding IsAudioSelected}" Content="Выборочно" />
+                  <ToggleButton Classes="chip" Margin="2" Padding="6,5" HorizontalAlignment="Stretch"
+                                IsChecked="{Binding IsAudioMute}" Content="Без звука" />
+                </UniformGrid>
+                <ItemsControl ItemsSource="{Binding AudioTrackChoices}" IsVisible="{Binding IsAudioSelected}" Margin="0,4,0,0">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="vm:AudioTrackChoice">
+                      <CheckBox IsChecked="{Binding IsSelected}" Content="{Binding Label}" FontSize="12" Margin="0,2" />
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock Text="ℹ Ни одна дорожка не отмечена — итоговый файл будет без звука."
+                           FontSize="11" Foreground="#F6C86E" TextWrapping="Wrap"
+                           IsVisible="{Binding HasEmptySelectedAudioWarning}" />
+              </StackPanel>
+            </Border>
+
+            <!-- Format, Codecs, Resolution & FPS -->
+            <Border Classes="card" Padding="10">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Формат, кодеки и разрешение" FontSize="12" FontWeight="SemiBold" Foreground="#C9D0E0" />
+
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                  <StackPanel Grid.Column="0" Spacing="3">
+                    <TextBlock Text="Контейнер" FontSize="11" Foreground="#9AA4BF" />
+                    <ComboBox ItemsSource="{Binding ContainerOptions}" SelectedItem="{Binding SelectedContainerOption}"
+                              HorizontalAlignment="Stretch" FontSize="11.5" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Spacing="3">
+                    <TextBlock Text="FPS" FontSize="11" Foreground="#9AA4BF" />
+                    <ComboBox ItemsSource="{Binding TargetFpsOptions}" SelectedItem="{Binding SelectedTargetFpsOption}"
+                              HorizontalAlignment="Stretch" FontSize="11.5" />
+                  </StackPanel>
+                </Grid>
+
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                  <StackPanel Grid.Column="0" Spacing="3">
+                    <TextBlock Text="Видеокодек" FontSize="11" Foreground="#9AA4BF" />
+                    <ComboBox ItemsSource="{Binding VideoCodecOptions}" SelectedItem="{Binding SelectedVideoCodecOption}"
+                              HorizontalAlignment="Stretch" FontSize="11.5" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Spacing="3">
+                    <TextBlock Text="Аудиокодек" FontSize="11" Foreground="#9AA4BF" />
+                    <ComboBox ItemsSource="{Binding AudioCodecOptions}" SelectedItem="{Binding SelectedAudioCodecOption}"
+                              HorizontalAlignment="Stretch" FontSize="11.5" />
+                  </StackPanel>
+                </Grid>
+
+                <!-- Compatibility Warning Banner -->
+                <Border Background="#2D1C21" BorderBrush="#8A3B48" BorderThickness="1" CornerRadius="6" Padding="8,6"
+                        IsVisible="{Binding HasCompatibilityWarning}">
+                  <StackPanel Spacing="5">
+                    <TextBlock Text="{Binding CompatibilityWarning}" FontSize="11" Foreground="#FF9AA6" TextWrapping="Wrap" />
+                    <Button Classes="pill" Padding="8,3" HorizontalAlignment="Left"
+                            Command="{Binding AutoFixCompatibilityCommand}" Content="Исправить автоматически" />
+                  </StackPanel>
+                </Border>
+
+                <!-- Resolution Preset + Fit Mode -->
+                <StackPanel Spacing="3">
+                  <TextBlock Text="Разрешение" FontSize="11" Foreground="#9AA4BF" />
+                  <ComboBox ItemsSource="{Binding ResolutionPresetOptions}" SelectedItem="{Binding SelectedResolutionPresetOption}"
+                            HorizontalAlignment="Stretch" FontSize="11.5" />
+                </StackPanel>
+
+                <!-- Custom Width x Height + Aspect Lock -->
+                <Grid ColumnDefinitions="*,Auto,*,Auto" ColumnSpacing="4" IsVisible="{Binding IsCustomResolutionSelected}">
+                  <NumericUpDown Grid.Column="0" Value="{Binding CustomWidth}" Minimum="16" Maximum="7680" Increment="2" FormatString="0" FontSize="11.5" />
+                  <TextBlock Grid.Column="1" Text="×" VerticalAlignment="Center" Foreground="#8C95AD" />
+                  <NumericUpDown Grid.Column="2" Value="{Binding CustomHeight}" Minimum="16" Maximum="4320" Increment="2" FormatString="0" FontSize="11.5" />
+                  <ToggleButton Grid.Column="3" Classes="chip" Padding="7,4" IsChecked="{Binding LockAspectRatio}"
+                                Content="🔗" ToolTip.Tip="Сохранять пропорции исходного видео" />
+                </Grid>
+
+                <StackPanel Spacing="3" IsVisible="{Binding IsFitModeVisible}">
+                  <TextBlock Text="Режим подгонки" FontSize="11" Foreground="#9AA4BF" />
+                  <ComboBox ItemsSource="{Binding FitModeOptions}" SelectedItem="{Binding SelectedFitModeOption}"
+                            HorizontalAlignment="Stretch" FontSize="11.5" />
+                </StackPanel>
+
+                <!-- HDR / 10-bit handling -->
+                <StackPanel Spacing="3" IsVisible="{Binding IsCurrentVideoHdrOr10Bit}">
+                  <TextBlock Text="HDR / 10-bit цвет" FontSize="11" Foreground="#9AA4BF" />
+                  <ComboBox ItemsSource="{Binding HdrModeOptions}" SelectedItem="{Binding SelectedHdrModeOption}"
+                            HorizontalAlignment="Stretch" FontSize="11.5" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <!-- Output File Name & Directory -->
+            <Border Classes="card" Padding="10">
+              <StackPanel Spacing="6">
+                <TextBlock Text="{Binding OutputFileNameLabel}" FontSize="11.5" Foreground="#9AA4BF" />
+                <TextBox Text="{Binding OutputFileName}" KeyDown="OnOutputNameKeyDown" FontSize="12.5" />
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                  <TextBlock Text="{Binding OutputDirectory}" FontSize="11" Foreground="#7E879E"
+                             VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                             ToolTip.Tip="{Binding OutputDirectory}" />
+                  <Button Grid.Column="1" Classes="pill" Padding="8,4" Click="OnPickOutputFolderClick" Content="Папка..." />
+                </Grid>
+              </StackPanel>
+            </Border>
+
+            <!-- Export Buttons -->
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <Button Grid.Column="0" Classes="accent" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                      Command="{Binding ExportNowCommand}"
+                      IsEnabled="{Binding CanStartExport}"
+                      IsVisible="{Binding !IsExporting}"
+                      ToolTip.Tip="Экспортировать (Ctrl+E)">
+                <TextBlock Text="🚀 Экспортировать (Ctrl+E)" FontSize="13.5" />
+              </Button>
+              <Button Grid.Column="1" Classes="pill" Padding="11,9"
+                      Command="{Binding AddCurrentToQueueCommand}"
+                      IsEnabled="{Binding CanStartExport}"
+                      IsVisible="{Binding !IsExporting}"
+                      ToolTip.Tip="Добавить отрезок в пакетную очередь">
+                <TextBlock Text="+ Очередь" />
+              </Button>
+            </Grid>
+
+            <!-- Live Export Progress Panel -->
+            <Border Background="#221E3A" BorderBrush="#6C5CE7" BorderThickness="1" CornerRadius="8" Padding="12"
+                    IsVisible="{Binding IsExporting}">
+              <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding ExportPhaseText}" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                  <Button Grid.Column="1" Classes="pill" Padding="8,3" Command="{Binding CancelExportCommand}" Content="Отмена" />
+                </Grid>
+                <ProgressBar Minimum="0" Maximum="100" Value="{Binding ExportPercent}" Height="8" />
+                <TextBlock Text="{Binding ExportStatsText}" FontSize="11.5" Foreground="#C4BAFF" FontFamily="Consolas, monospace" />
+              </StackPanel>
+            </Border>
+
+            <!-- Completed Export Result Card -->
+            <Border Background="#182C25" BorderBrush="#2E8B6E" BorderThickness="1" CornerRadius="8" Padding="12"
+                    IsVisible="{Binding HasLastExportResult}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="✓ Экспорт завершён" FontSize="12.5" FontWeight="Bold" Foreground="#5CE0B2" />
+                <TextBlock Text="{Binding LastExportSummaryText}" FontSize="12" Foreground="#E2F5EE" TextWrapping="Wrap" />
+                <Button Classes="accent" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                        Command="{Binding CopyLastExportToClipboardCommand}"
+                        Content="{Binding CopyButtonText}" />
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                  <Button Grid.Column="0" Classes="pill" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                          Command="{Binding RevealLastExportCommand}" Content="📂 В Проводнике" />
+                  <Button Grid.Column="1" Classes="pill" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                          Command="{Binding PreviewLastExportCommand}" Content="▶ Посмотреть" />
+                </Grid>
+              </StackPanel>
+            </Border>
+
+            <!-- Batch Export Queue -->
+            <Border Classes="card" Padding="10" IsVisible="{Binding HasQueueItems}">
+              <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="*,Auto,Auto">
+                  <TextBlock Text="{Binding QueueHeaderText}" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                  <Button Grid.Column="1" Classes="pill" Padding="7,3" Margin="0,0,4,0"
+                          Command="{Binding ClearCompletedQueueCommand}" Content="Очистить" />
+                  <Button Grid.Column="2" Classes="accent" Padding="10,4"
+                          Command="{Binding RunQueueCommand}" IsEnabled="{Binding !IsExporting}" Content="▶ Старт" />
+                </Grid>
+                <ItemsControl ItemsSource="{Binding ExportQueue}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="vm:ExportQueueEntry">
+                      <Border Background="#181C26" CornerRadius="6" Padding="8,6" Margin="0,2">
+                        <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
+                          <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding DisplayName}" FontSize="11.5"
+                                     FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+                          <Button Grid.Row="0" Grid.Column="1" Background="Transparent" BorderThickness="0"
+                                  Padding="4,0" Foreground="#8C95AD" Content="✕"
+                                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RemoveQueueItemCommand}"
+                                  CommandParameter="{Binding}" />
+                          <TextBlock Grid.Row="1" Grid.ColumnSpan="2" FontSize="10.5" Foreground="#8C95AD">
+                            <Run Text="{Binding RangeText}" />
+                            <Run Text=" · " />
+                            <Run Text="{Binding Status}" />
+                          </TextBlock>
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </Border>
+
+          </StackPanel>
+        </ScrollViewer>
+      </Border>
+    </Grid>
+
+    <!-- ==================== ROW 3: INTERACTIVE SKIA TIMELINE ==================== -->
+    <Border Grid.Row="3" Classes="panel" Margin="10,0,10,6" Padding="8,6">
+      <Grid RowDefinitions="34,*">
+        <!-- Timeline Header Bar -->
+        <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="6,0">
+          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBlock Text="In:" FontSize="12" Foreground="#9AA4BF" VerticalAlignment="Center" />
+            <TextBox x:Name="InTimeBox" Width="84" FontFamily="Consolas, monospace" FontSize="12"
+                     Text="{Binding InTimeText}" KeyDown="OnInTimeKeyDown" LostFocus="OnInTimeLostFocus" />
+
+            <TextBlock Text="Out:" FontSize="12" Foreground="#9AA4BF" VerticalAlignment="Center" Margin="6,0,0,0" />
+            <TextBox x:Name="OutTimeBox" Width="84" FontFamily="Consolas, monospace" FontSize="12"
+                     Text="{Binding OutTimeText}" KeyDown="OnOutTimeKeyDown" LostFocus="OnOutTimeLostFocus" />
+
+            <Border Background="#232836" CornerRadius="5" Padding="8,4" Margin="6,0,0,0">
+              <TextBlock FontSize="12" Foreground="#DCE1EE">
+                <Run Text="Отрезок: " Foreground="#8C95AD" />
+                <Run Text="{Binding SelectionDurationText}" FontFamily="Consolas, monospace" FontWeight="SemiBold" />
+              </TextBlock>
+            </Border>
+
+            <Button Classes="pill" Command="{Binding KeepOnlySelectionCommand}" IsEnabled="{Binding CanStartExport}"
+                    Content="✓ Оставить" ToolTip.Tip="Оставить только выделенный отрезок [In..Out]" />
+            <Button Classes="pill" Command="{Binding CutSelectedRangeCommand}" IsEnabled="{Binding CanStartExport}"
+                    Content="✂ Удалить выделенное" ToolTip.Tip="Вырезать выделенный участок (в т.ч. середину) и сомкнуть края" />
+            <Button Classes="pill" Command="{Binding PreviewSpliceCommand}" IsVisible="{Binding HasCutRanges}"
+                    Content="▶ Стык ±1с" ToolTip.Tip="Воспроизвести секунду до и после места склейки" />
+            <Button Classes="pill" Padding="7,4" Command="{Binding UndoTimelineCommand}" IsEnabled="{Binding CanUndoTimeline}"
+                    Content="↶" ToolTip.Tip="Отменить (Ctrl+Z)" />
+            <Button Classes="pill" Padding="7,4" Command="{Binding RedoTimelineCommand}" IsEnabled="{Binding CanRedoTimeline}"
+                    Content="↷" ToolTip.Tip="Повторить (Ctrl+Y)" />
+            <Button Classes="pill" Command="{Binding ResetRangeCommand}" IsEnabled="{Binding HasVideo}"
+                    Content="Сбросить" ToolTip.Tip="Выделить весь ролик от начала до конца" />
+          </StackPanel>
+
+          <TextBlock Grid.Column="1" Text="Генерация раскадровки и звуковой волны..."
+                     FontSize="11.5" Foreground="#7E879E" HorizontalAlignment="Center" VerticalAlignment="Center"
+                     IsVisible="{Binding IsLoadingTimelineAssets}" />
+
+          <!-- Zoom Controls -->
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+            <TextBlock Text="Масштаб:" FontSize="11.5" Foreground="#8C95AD" VerticalAlignment="Center" />
+            <Button Classes="pill" Padding="7,2" Command="{Binding ZoomOutCommand}" Content="−" />
+            <Slider Width="110" Minimum="1" Maximum="20" Value="{Binding TimelineZoom}" VerticalAlignment="Center" />
+            <Button Classes="pill" Padding="7,2" Command="{Binding ZoomInCommand}" Content="+" />
+            <Button Classes="pill" Padding="8,2" Command="{Binding ZoomFitCommand}" Content="100%" />
+          </StackPanel>
+        </Grid>
+
+        <!-- Custom Skia Timeline Control -->
+        <controls:TimelineControl Grid.Row="1"
+                                  x:Name="Timeline"
+                                  Margin="0,4,0,0"
+                                  DurationSec="{Binding DurationSec}"
+                                  CurrentSec="{Binding CurrentSec}"
+                                  InSec="{Binding InSec}"
+                                  OutSec="{Binding OutSec}"
+                                  CutRanges="{Binding CutRanges}"
+                                  SourceFps="{Binding SourceFps}"
+                                  Zoom="{Binding TimelineZoom, Mode=TwoWay}"
+                                  ScrollOffsetSec="{Binding TimelineScrollSec, Mode=TwoWay}"
+                                  WaveformPeaks="{Binding WaveformPeaks}"
+                                  FilmstripPaths="{Binding FilmstripPaths}" />
+      </Grid>
+    </Border>
+
+    <!-- ==================== ROW 4: STATUS BAR ==================== -->
+    <Border Grid.Row="4" Background="#151820" BorderBrush="#242936" BorderThickness="0,1,0,0" Padding="14,0">
+      <Grid ColumnDefinitions="*,Auto,Auto">
+        <TextBlock Grid.Column="0" Text="{Binding StatusMessage}" FontSize="11.5" Foreground="#A5AEC4"
+                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+        <TextBlock Grid.Column="1" Text="Space: Пауза · ,/.: Кадр · ←/→: ±1с · I/O: Границы · Ctrl+E: Экспорт"
+                   FontSize="11" Foreground="#646D85" VerticalAlignment="Center" Margin="12,0" />
+        <TextBlock Grid.Column="2" Text="{Binding ToolStatusSummary}" FontSize="11" Foreground="#6E7891"
+                   VerticalAlignment="Center" />
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

@@ -1,0 +1,160 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:ClipCutter.ViewModels"
+        x:Class="ClipCutter.Views.FirstRunWizardWindow"
+        x:DataType="vm:SettingsViewModel"
+        Title="Добро пожаловать в Clip Cutter — Первоначальная настройка"
+        Width="740" Height="560"
+        MinWidth="640" MinHeight="480"
+        WindowStartupLocation="CenterOwner"
+        CanResize="True"
+        Background="#12141A">
+  <Grid RowDefinitions="Auto,*,Auto" Margin="22" RowSpacing="16">
+    <!-- Top Header -->
+    <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
+      <StackPanel Spacing="4">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Border Width="28" Height="28" CornerRadius="7" Background="#6C5CE7">
+            <TextBlock Text="✂" FontSize="15" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Border>
+          <TextBlock Text="Настройка Clip Cutter" FontSize="19" FontWeight="SemiBold" VerticalAlignment="Center" />
+        </StackPanel>
+        <TextBlock Text="Укажите папки с видео, куда сохранять результат, и проверьте готовность GPU и FFmpeg."
+                   FontSize="12.5" Foreground="#8C95AD" />
+      </StackPanel>
+      <Border Grid.Column="1" Background="#202430" BorderBrush="#343B4E" BorderThickness="1" CornerRadius="6"
+              Padding="10,5" VerticalAlignment="Center">
+        <TextBlock Text="{Binding StepIndicatorText}" FontSize="12" FontWeight="SemiBold" Foreground="#C4BAFF" />
+      </Border>
+    </Grid>
+
+    <!-- Main Step Content -->
+    <Border Grid.Row="1" Classes="panel" Padding="18">
+      <Grid>
+        <!-- STEP 1: Active Video Folders -->
+        <Grid RowDefinitions="Auto,Auto,*" RowSpacing="10" IsVisible="{Binding IsStep0}">
+          <StackPanel Grid.Row="0" Spacing="3">
+            <TextBlock Text="1. Активные папки с видео" FontSize="15" FontWeight="SemiBold" />
+            <TextBlock Text="На главном экране сразу будут отображаться все последние видеофайлы из выбранных папок."
+                       FontSize="12" Foreground="#8C95AD" TextWrapping="Wrap" />
+          </StackPanel>
+
+          <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
+            <Button Classes="accent" Click="OnAddFolderClick" Content="+ Добавить папку" />
+          </StackPanel>
+
+          <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <ItemsControl ItemsSource="{Binding WatchedFolders}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate DataType="vm:WatchedFolderItemViewModel">
+                  <Border Classes="card" Padding="10,8" Margin="0,0,0,8">
+                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+                      <CheckBox Grid.Column="0" IsChecked="{Binding IsEnabled}" ToolTip.Tip="Активна" VerticalAlignment="Center" />
+                      <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding DisplayLabel}" FontSize="13" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding Path}" FontSize="11" Foreground="#8C95AD" TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                      <CheckBox Grid.Column="2" IsChecked="{Binding IncludeSubfolders}"
+                                Content="Включить вложенные папки" FontSize="12" VerticalAlignment="Center" />
+                      <Button Grid.Column="3" Classes="pill" Padding="8,4" Content="✕"
+                              Command="{Binding $parent[Window].((vm:SettingsViewModel)DataContext).RemoveWatchedFolderCommand}"
+                              CommandParameter="{Binding}" />
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </Grid>
+
+        <!-- STEP 2: Output Directory & General Options -->
+        <StackPanel Spacing="14" IsVisible="{Binding IsStep1}">
+          <StackPanel Spacing="3">
+            <TextBlock Text="2. Папка вывода и общие настройки" FontSize="15" FontWeight="SemiBold" />
+            <TextBlock Text="Выберите, куда сохранять готовые клипы и как обновлять список файлов."
+                       FontSize="12" Foreground="#8C95AD" />
+          </StackPanel>
+
+          <Border Classes="card" Padding="12">
+            <StackPanel Spacing="8">
+              <TextBlock Text="Папка сохранения готовых видео" FontSize="12.5" FontWeight="SemiBold" />
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <TextBox Grid.Column="0" Text="{Binding OutputDirectory}" FontSize="12.5" />
+                <Button Grid.Column="1" Classes="pill" Click="OnBrowseOutputClick" Content="Обзор..." />
+              </Grid>
+              <CheckBox IsChecked="{Binding ExcludeOutputDirectoryFromScan}"
+                        Content="Исключать папку вывода из списка исходных видео" FontSize="12.5" />
+            </StackPanel>
+          </Border>
+
+          <Border Classes="card" Padding="12">
+            <StackPanel Spacing="8">
+              <TextBlock Text="Удобство и производительность" FontSize="12.5" FontWeight="SemiBold" />
+              <CheckBox IsChecked="{Binding AutoRefreshFolders}"
+                        Content="Автоматически обновлять список видео при появлении новых файлов" FontSize="12.5" />
+              <CheckBox IsChecked="{Binding PreferHardwareEncoding}"
+                        Content="Использовать аппаратное ускорение GPU (NVIDIA NVENC / AMD AMF / Intel QSV)" FontSize="12.5" />
+              <CheckBox IsChecked="{Binding LoopRangeEnabled}"
+                        Content="Зацикливать воспроизведение внутри выделенного отрезка [In..Out]" FontSize="12.5" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+
+        <!-- STEP 3: Environment Diagnostics (FFmpeg / GPU / libmpv) -->
+        <StackPanel Spacing="12" IsVisible="{Binding IsStep2}">
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="3">
+              <TextBlock Text="3. Проверка FFmpeg, GPU и libmpv" FontSize="15" FontWeight="SemiBold" />
+              <TextBlock Text="Приложение автоматически определило доступные кодеры и библиотеки на этом ПК."
+                         FontSize="12" Foreground="#8C95AD" />
+            </StackPanel>
+            <Button Grid.Column="1" Classes="pill" Command="{Binding RunDiagnosticsCommand}"
+                    IsEnabled="{Binding !IsCheckingTools}" Content="↻ Проверить снова" VerticalAlignment="Center" />
+          </Grid>
+
+          <Border Classes="card" Padding="12">
+            <StackPanel Spacing="6">
+              <TextBlock Text="FFmpeg / FFprobe" FontSize="12.5" FontWeight="SemiBold" />
+              <TextBlock Text="{Binding FfmpegStatusText}" FontSize="12" Foreground="#DCE1EE" TextWrapping="Wrap" />
+              <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                <Button Classes="accent" Padding="10,6" Command="{Binding InstallFfmpegViaWingetCommand}"
+                        IsEnabled="{Binding !IsInstallingFfmpeg}" Content="⬇ Установить FFmpeg (WinGet)" />
+                <Button Classes="pill" Click="OnBrowseFfmpegClick" Content="Указать ffmpeg.exe..." />
+              </StackPanel>
+            </StackPanel>
+          </Border>
+
+          <Border Classes="card" Padding="12">
+            <StackPanel Spacing="4">
+              <TextBlock Text="Аппаратное ускорение GPU" FontSize="12.5" FontWeight="SemiBold" />
+              <TextBlock Text="{Binding GpuStatusText}" FontSize="12" Foreground="#5DD5C9" TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+
+          <Border Classes="card" Padding="12">
+            <StackPanel Spacing="6">
+              <TextBlock Text="Плеер предпросмотра (libmpv-2.dll)" FontSize="12.5" FontWeight="SemiBold" />
+              <TextBlock Text="{Binding LibMpvStatusText}" FontSize="12" Foreground="#DCE1EE" TextWrapping="Wrap" />
+              <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,2,0,0">
+                <Button Classes="pill" Click="OnBrowseLibMpvClick" Content="Указать libmpv-2.dll..." />
+              </StackPanel>
+            </StackPanel>
+          </Border>
+
+          <TextBlock Text="{Binding SetupStatusMessage}" FontSize="12" Foreground="#B8C0D6" TextWrapping="Wrap" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- Bottom Navigation -->
+    <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
+      <Button Grid.Column="0" Classes="pill" Click="OnSkipClick" Content="Пропустить" />
+      <Button Grid.Column="2" Classes="pill" Padding="16,8" Command="{Binding PreviousStepCommand}"
+              IsVisible="{Binding CanGoBack}" Content="← Назад" />
+      <Button Grid.Column="3" Classes="accent" Padding="18,8" Command="{Binding NextStepCommand}"
+              IsVisible="{Binding CanGoNext}" Content="Далее →" />
+      <Button Grid.Column="3" Classes="accent" Padding="18,8" Click="OnFinishClick"
+              IsVisible="{Binding IsStep2}" Content="✓ Начать работу" />
+    </Grid>
+  </Grid>
+</Window>

@@ -1,0 +1,18 @@
+<Project>
+  <PropertyGroup>
+    <Version>1.0.0</Version>
+    <Product>Clip Cutter</Product>
+    <Company>Clip Cutter Contributors</Company>
+    <ClipCutterGitHubRepo Condition="'$(ClipCutterGitHubRepo)' == ''"></ClipCutterGitHubRepo>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildThisFileDirectory)=/src/</PathMap>
+    <UseSharedCompilation>false</UseSharedCompilation>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="ClipCutter.GitHubRepo" Value="$(ClipCutterGitHubRepo)" />
+  </ItemGroup>
+</Project>

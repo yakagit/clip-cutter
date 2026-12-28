@@ -1,0 +1,323 @@
+using System.Collections.ObjectModel;
+using Avalonia.Threading;
+using ClipCutter.Core.Models;
+using ClipCutter.Core.Services;
+using ClipCutter.Services;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
+namespace ClipCutter.ViewModels;
+
+public sealed partial class WatchedFolderItemViewModel : ObservableObject
+{
+    [ObservableProperty] private string _path;
+    [ObservableProperty] private bool _includeSubfolders;
+    [ObservableProperty] private bool _isEnabled;
+    [ObservableProperty] private string? _label;
+
+    public string DisplayLabel
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(Label)) return Label.Trim();
+            var trimmed = Path.TrimEnd(System.IO.Path.DirectorySeparatorChar, System.IO.Path.AltDirectorySeparatorChar);
+            var name = System.IO.Path.GetFileName(trimmed);
+            return string.IsNullOrWhiteSpace(name) ? Path : name;
+        }
+    }
+
+    public WatchedFolderItemViewModel(WatchedFolderConfig cfg)
+    {
+        _path = cfg.Path;
+        _includeSubfolders = cfg.IncludeSubfolders;
+        _isEnabled = cfg.IsEnabled;
+        _label = cfg.Label;
+    }
+
+    public WatchedFolderConfig ToConfig() => new()
+    {
+        Path = Path,
+        IncludeSubfolders = IncludeSubfolders,
+        IsEnabled = IsEnabled,
+        Label = Label
+    };
+}
+
+public sealed partial class SettingsViewModel : ObservableObject
+{
+    private readonly AppSettings _original;
+    private readonly HardwareCapabilitiesService _hwCapsService = new();
+
+    public ObservableCollection<WatchedFolderItemViewModel> WatchedFolders { get; } = [];
+
+    [ObservableProperty] private string _outputDirectory;
+    [ObservableProperty] private bool _excludeOutputDirectoryFromScan;
+    [ObservableProperty] private bool _autoRefreshFolders;
+    [ObservableProperty] private bool _preferHardwareEncoding;
+    [ObservableProperty] private bool _loopRangeEnabled;
+    [ObservableProperty] private int _maxRecentVideos;
+    [ObservableProperty] private bool _checkForUpdatesOnStartup;
+
+    // Update check state
+    public string CurrentVersionDisplay => $"Текущая версия: Clip Cutter v{GitHubReleaseService.ReadCurrentVersionFromAssembly()}";
+    [ObservableProperty] private bool _isCheckingUpdates;
+    [ObservableProperty] private string _updateCheckStatusText = "Нажмите «Проверить сейчас» для ручной проверки релизов на GitHub.";
+    [ObservableProperty] private string? _foundUpdateUrl;
+    public bool HasFoundUpdateUrl => !string.IsNullOrWhiteSpace(FoundUpdateUrl);
+    partial void OnFoundUpdateUrlChanged(string? value) => OnPropertyChanged(nameof(HasFoundUpdateUrl));
+
+    [ObservableProperty] private string _customFfmpegPath;
+    [ObservableProperty] private string _customFfprobePath;
+    [ObservableProperty] private string _customLibMpvPath;
+
+    public bool IsLibMpvPathChanged =>
+        !string.Equals(
+            string.IsNullOrWhiteSpace(CustomLibMpvPath) ? null : CustomLibMpvPath.Trim(),
+            string.IsNullOrWhiteSpace(_original.CustomLibMpvPath) ? null : _original.CustomLibMpvPath.Trim(),
+            StringComparison.OrdinalIgnoreCase);
+
+    partial void OnCustomLibMpvPathChanged(string value) => OnPropertyChanged(nameof(IsLibMpvPathChanged));
+
+    // Live diagnostics state
+    [ObservableProperty] private bool _isCheckingTools;
+    [ObservableProperty] private bool _isInstallingFfmpeg;
+    [ObservableProperty] private bool _ffmpegOk;
+    [ObservableProperty] private bool _libMpvOk;
+    [ObservableProperty] private string _ffmpegStatusText = "Проверка...";
+    [ObservableProperty] private string _libMpvStatusText = "Проверка...";
+    [ObservableProperty] private string _gpuStatusText = "Проверка...";
+    [ObservableProperty] private string _setupStatusMessage = "";
+
+    // Wizard step state (0, 1, 2)
+    [ObservableProperty] private int _wizardStep;
+    public bool IsStep0 => WizardStep == 0;
+    public bool IsStep1 => WizardStep == 1;
+    public bool IsStep2 => WizardStep == 2;
+    public bool CanGoBack => WizardStep > 0;
+    public bool CanGoNext => WizardStep < 2;
+    public string StepIndicatorText => $"Шаг {WizardStep + 1} из 3";
+
+    public SettingsViewModel(AppSettings currentSettings, bool isWizard = false)
+    {
+        _original = currentSettings.Clone();
+
+        var initialFolders = isWizard && _original.WatchedFolders.Count == 0
+            ? RecentClipsService.DiscoverSuggestedFolders()
+            : _original.WatchedFolders;
+
+        foreach (var f in initialFolders)
+            WatchedFolders.Add(new WatchedFolderItemViewModel(f));
+
+        if (WatchedFolders.Count == 0)
+        {
+            WatchedFolders.Add(new WatchedFolderItemViewModel(new WatchedFolderConfig
+            {
+                Path = RecentClipsService.GetDefaultVideosFolder(),
+                IncludeSubfolders = true,
+                IsEnabled = true
+            }));
+        }
+
+        _outputDirectory = string.IsNullOrWhiteSpace(_original.OutputDirectory)
+            ? RecentClipsService.GetDefaultOutputFolder()
+            : _original.OutputDirectory;
+        _excludeOutputDirectoryFromScan = _original.ExcludeOutputDirectoryFromScan;
+        _autoRefreshFolders = _original.AutoRefreshFolders;
+        _preferHardwareEncoding = _original.PreferHardwareEncoding;
+        _loopRangeEnabled = _original.LoopRangeEnabled;
+        _maxRecentVideos = _original.MaxRecentVideos;
+        _checkForUpdatesOnStartup = _original.CheckForUpdatesOnStartup;
+
+        _customFfmpegPath = _original.CustomFfmpegPath ?? string.Empty;
+        _customFfprobePath = _original.CustomFfprobePath ?? string.Empty;
+        _customLibMpvPath = _original.CustomLibMpvPath ?? string.Empty;
+    }
+
+    partial void OnWizardStepChanged(int value)
+    {
+        OnPropertyChanged(nameof(IsStep0));
+        OnPropertyChanged(nameof(IsStep1));
+        OnPropertyChanged(nameof(IsStep2));
+        OnPropertyChanged(nameof(CanGoBack));
+        OnPropertyChanged(nameof(CanGoNext));
+        OnPropertyChanged(nameof(StepIndicatorText));
+    }
+
+    public bool AddWatchedFolder(string folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath)) return false;
+        var norm = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folderPath.Trim()));
+        if (WatchedFolders.Any(f => f.Path.Equals(norm, StringComparison.OrdinalIgnoreCase)))
+            return false;
+
+        WatchedFolders.Add(new WatchedFolderItemViewModel(new WatchedFolderConfig
+        {
+            Path = norm,
+            IncludeSubfolders = true,
+            IsEnabled = true
+        }));
+        return true;
+    }
+
+    [RelayCommand]
+    private void RemoveWatchedFolder(WatchedFolderItemViewModel? item)
+    {
+        if (item is not null)
+            WatchedFolders.Remove(item);
+    }
+
+    [RelayCommand]
+    private void ClearCustomToolPaths()
+    {
+        CustomFfmpegPath = string.Empty;
+        CustomFfprobePath = string.Empty;
+        CustomLibMpvPath = string.Empty;
+        _ = RunDiagnosticsAsync();
+    }
+
+    [RelayCommand]
+    public async Task RunDiagnosticsAsync()
+    {
+        if (IsCheckingTools) return;
+        IsCheckingTools = true;
+        SetupStatusMessage = "Выполняется диагностика FFmpeg, GPU и libmpv...";
+
+        try
+        {
+            // Diagnose draft tool paths locally without mutating global FfmpegLocator state (so Cancel stays clean)
+            var diag = await FfmpegLocator.DiagnoseWithOverridesAsync(CustomFfmpegPath, CustomFfprobePath, CustomLibMpvPath);
+            var caps = await _hwCapsService.DetectForExecutableAsync(diag.Paths.FfmpegPath);
+
+            Dispatcher.UIThread.Post(() =>
+            {
+                FfmpegOk = diag.Paths.HasFfmpeg && diag.Paths.HasFfprobe;
+                LibMpvOk = diag.Paths.HasLibMpv;
+
+                FfmpegStatusText = FfmpegOk
+                    ? $"✓ Найден: {diag.FfmpegVersion ?? diag.Paths.FfmpegPath}"
+                    : "⚠ Не найден — установите через WinGet или укажите путь к ffmpeg.exe";
+
+                LibMpvStatusText = LibMpvOk
+                    ? $"✓ Найден: {diag.Paths.LibMpvPath} ({(diag.LibMpvSizeBytes ?? 0) / (1024.0 * 1024.0):0.#} МБ)"
+                    : "⚠ Не найден — предпросмотр видео недоступен без libmpv-2.dll";
+
+                GpuStatusText = caps.HasAnyHardwareEncoder
+                    ? $"✓ {caps.SummaryText}{(caps.SupportsCudaPipeline ? " · Полный CUDA-пайплайн" : "")}"
+                    : $"ℹ {caps.SummaryText} (аппаратный энкодер не обнаружен, будет использован CPU)";
+
+                SetupStatusMessage = FfmpegOk && LibMpvOk
+                    ? (IsLibMpvPathChanged
+                        ? "Все компоненты готовы. Смена libmpv-2.dll применится после сохранения и перезапуска приложения."
+                        : "Все компоненты готовы к работе.")
+                    : "Требуется донастройка компонентов выше.";
+            });
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("Settings", "Diagnostics check failed.", ex);
+            Dispatcher.UIThread.Post(() => SetupStatusMessage = $"Ошибка проверки: {ex.Message}");
+        }
+        finally
+        {
+            Dispatcher.UIThread.Post(() => IsCheckingTools = false);
+        }
+    }
+
+    [RelayCommand]
+    public async Task InstallFfmpegViaWingetAsync()
+    {
+        if (IsInstallingFfmpeg) return;
+        IsInstallingFfmpeg = true;
+        SetupStatusMessage = "Установка Gyan.FFmpeg через WinGet (в фоновом режиме)...";
+
+        try
+        {
+            var (ok, msg) = await FfmpegLocator.InstallFfmpegViaWingetAsync();
+            Dispatcher.UIThread.Post(() => SetupStatusMessage = msg);
+            if (ok)
+                await RunDiagnosticsAsync();
+        }
+        finally
+        {
+            Dispatcher.UIThread.Post(() => IsInstallingFfmpeg = false);
+        }
+    }
+
+    [RelayCommand]
+    public async Task CheckUpdatesNowAsync()
+    {
+        if (IsCheckingUpdates) return;
+        IsCheckingUpdates = true;
+        FoundUpdateUrl = null;
+        UpdateCheckStatusText = "Проверка обновлений на GitHub...";
+
+        try
+        {
+            using var svc = new GitHubReleaseService();
+            var res = await svc.CheckAsync(skippedVersion: null, manualCheck: true);
+            Dispatcher.UIThread.Post(() =>
+            {
+                UpdateCheckStatusText = res.Message ?? "Проверка завершена.";
+                FoundUpdateUrl = res.Status == UpdateCheckStatus.UpdateAvailable ? res.ReleaseUrl : null;
+            });
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("Updates", "Manual update check failed.", ex);
+            Dispatcher.UIThread.Post(() => UpdateCheckStatusText = $"Не удалось проверить обновления: {ex.Message}");
+        }
+        finally
+        {
+            Dispatcher.UIThread.Post(() => IsCheckingUpdates = false);
+        }
+    }
+
+    [RelayCommand]
+    private void OpenFoundUpdateUrl()
+    {
+        if (string.IsNullOrWhiteSpace(FoundUpdateUrl)) return;
+        var res = WindowsShellHelper.OpenExternalUrl(FoundUpdateUrl);
+        if (!res.Success)
+            UpdateCheckStatusText = res.ErrorMessage ?? "Не удалось открыть ссылку релиза.";
+    }
+
+    [RelayCommand]
+    private void PreviousStep()
+    {
+        if (WizardStep > 0) WizardStep--;
+    }
+
+    [RelayCommand]
+    private void NextStep()
+    {
+        if (WizardStep < 2)
+        {
+            WizardStep++;
+            if (WizardStep == 2)
+                _ = RunDiagnosticsAsync();
+        }
+    }
+
+    public AppSettings BuildSettings(bool markFirstRunCompleted = true)
+    {
+        var result = _original.Clone();
+        if (markFirstRunCompleted)
+            result.FirstRunCompleted = true;
+
+        result.WatchedFolders = WatchedFolders.Select(f => f.ToConfig()).ToList();
+        result.OutputDirectory = string.IsNullOrWhiteSpace(OutputDirectory)
+            ? RecentClipsService.GetDefaultOutputFolder()
+            : OutputDirectory.Trim();
+        result.ExcludeOutputDirectoryFromScan = ExcludeOutputDirectoryFromScan;
+        result.AutoRefreshFolders = AutoRefreshFolders;
+        result.PreferHardwareEncoding = PreferHardwareEncoding;
+        result.LoopRangeEnabled = LoopRangeEnabled;
+        result.MaxRecentVideos = Math.Clamp(MaxRecentVideos, 20, 2000);
+        result.CheckForUpdatesOnStartup = CheckForUpdatesOnStartup;
+        result.CustomFfmpegPath = string.IsNullOrWhiteSpace(CustomFfmpegPath) ? null : CustomFfmpegPath.Trim();
+        result.CustomFfprobePath = string.IsNullOrWhiteSpace(CustomFfprobePath) ? null : CustomFfprobePath.Trim();
+        result.CustomLibMpvPath = string.IsNullOrWhiteSpace(CustomLibMpvPath) ? null : CustomLibMpvPath.Trim();
+
+        return result;
+    }
+}

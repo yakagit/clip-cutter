@@ -1,0 +1,192 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 1.0.0 or 1.0.0-rc.1)'
+        required: true
+        default: '1.0.0-rc.1'
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-package:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      is_prerelease: ${{ steps.ver.outputs.is_prerelease }}
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve & Validate SemVer
+        id: ver
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if ($env:EVENT_NAME -eq 'workflow_dispatch') {
+            $raw = $env:INPUT_VERSION.Trim()
+          } else {
+            $raw = $env:REF_NAME.Trim()
+          }
+
+          $v = $raw -replace '^v', ''
+          if ($v -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(rc|alpha|beta)\.(0|[1-9]\d*))?$') {
+            throw "Invalid release version '$raw'. Expected MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH-rc.N"
+          }
+
+          $isPre = if ($v -match '-') { 'true' } else { 'false' }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=v$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "is_prerelease=$isPre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Validated release version=$v, tag=v$v, prerelease=$isPre"
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Ensure FFmpeg & FFprobe are available for tests
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "choco install ffmpeg failed ($LASTEXITCODE)" }
+          }
+          ffmpeg -version | Select-Object -First 2
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg -version failed ($LASTEXITCODE)" }
+          ffprobe -version | Select-Object -First 2
+          if ($LASTEXITCODE -ne 0) { throw "ffprobe -version failed ($LASTEXITCODE)" }
+
+      - name: Download verified libmpv-2.dll
+        run: |
+          .\desktop\scripts\download-libmpv.ps1
+
+      - name: Run Tests
+        env:
+          CLIPCUTTER_REQUIRE_FFMPEG: '1'
+        run: |
+          dotnet test .\desktop\ClipCutter.slnx -c Release --nologo -m:1 --disable-build-servers `
+            --logger "trx;LogFileName=release-tests.trx" `
+            --results-directory .\TestResults
+
+      - name: Publish win-x64 Self-Contained ReadyToRun
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          dotnet publish .\desktop\src\ClipCutter.App\ClipCutter.App.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:PublishReadyToRun=true `
+            -p:RequireLibMpv=true `
+            -p:ClipCutterGitHubRepo=$env:GITHUB_REPOSITORY `
+            -p:Version=$env:RELEASE_VERSION `
+            -o .\desktop\publish\win-x64
+
+      - name: Archive Debug Symbols Separately & Strip PDBs from Distribution
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force -Path .\dist | Out-Null
+          New-Item -ItemType Directory -Force -Path .\symbols | Out-Null
+          $pdbs = Get-ChildItem -Path .\desktop\publish\win-x64 -Filter '*.pdb' -Recurse
+          if ($pdbs.Count -gt 0) {
+            foreach ($pdb in $pdbs) {
+              Move-Item -Path $pdb.FullName -Destination (Join-Path .\symbols $pdb.Name) -Force
+            }
+            $symZip = ".\dist\ClipCutter-v$($env:RELEASE_VERSION)-win-x64-symbols.zip"
+            Compress-Archive -Path .\symbols\* -DestinationPath $symZip -Force
+          }
+
+      - name: Package & Verify Portable ZIP
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $zipPath = ".\dist\ClipCutter-v$($env:RELEASE_VERSION)-win-x64-portable.zip"
+          Compress-Archive -Path .\desktop\publish\win-x64\* -DestinationPath $zipPath -Force
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zipPath))
+          try {
+            $entries = $archive.Entries | ForEach-Object { $_.FullName }
+            foreach ($required in @('ClipCutter.exe', 'libmpv-2.dll', 'LICENSE', 'THIRD-PARTY-NOTICES.md')) {
+              if ($entries -notcontains $required) {
+                throw "Portable ZIP is missing required file: $required"
+              }
+            }
+            $leakedPdbs = $entries | Where-Object { $_ -like '*.pdb' }
+            if ($leakedPdbs) {
+              throw "Portable ZIP contains debug symbols: $($leakedPdbs -join ', ')"
+            }
+          }
+          finally {
+            $archive.Dispose()
+          }
+
+      - name: Build Inno Setup Installer (per-user, no admin required)
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed ($LASTEXITCODE)" }
+          }
+          $isccPath = @(
+            (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -Action SilentlyContinue),
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+
+          if (-not $isccPath) { throw "ISCC.exe not found." }
+          & $isccPath "/DMyAppVersion=$($env:RELEASE_VERSION)" .\desktop\installer\ClipCutter.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+      - name: Generate SHA256SUMS
+        run: |
+          Get-ChildItem .\dist\* -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Set-Content -Path .\dist\SHA256SUMS.txt -Encoding ascii
+
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClipCutter-v${{ steps.ver.outputs.version }}-win-x64
+          path: dist/*
+
+  publish-release:
+    needs: build-and-package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Release Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ClipCutter-v${{ needs.build-and-package.outputs.version }}-win-x64
+          path: dist
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ needs.build-and-package.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ needs.build-and-package.outputs.is_prerelease == 'true' && 'false' || 'true' }}
+          files: dist/*

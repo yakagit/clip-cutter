@@ -1,0 +1,302 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:ClipCutter.ViewModels"
+        x:Class="ClipCutter.Views.ComposeWindow"
+        x:DataType="vm:ComposeViewModel"
+        Title="Склейка и Наложение (Merge / PiP) — Clip Cutter"
+        Width="980" Height="740"
+        MinWidth="840" MinHeight="620"
+        WindowStartupLocation="CenterOwner"
+        CanResize="True"
+        Background="#12141A">
+
+  <Grid RowDefinitions="*,Auto,Auto" Margin="14" RowSpacing="10">
+
+    <!-- MAIN TABS: MERGE / PIP -->
+    <TabControl Grid.Row="0" SelectedIndex="{Binding SelectedTabIndex}">
+
+      <!-- ==================== TAB 0: MULTI-CLIP MERGE ==================== -->
+      <TabItem Header="🔗 Склейка нескольких видео (Merge)">
+        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="10" Margin="4,10,4,4">
+          <!-- Toolbar -->
+          <Grid Grid.Row="0" ColumnDefinitions="Auto,Auto,Auto,*" ColumnSpacing="8">
+            <Button Grid.Column="0" Classes="accent" Padding="12,6" Click="OnAddMergeFilesClick"
+                    IsEnabled="{Binding !IsRunning}" Content="+ Добавить видео..." />
+            <Button Grid.Column="1" Classes="pill" Command="{Binding AddEditorClipToMergeCommand}"
+                    IsVisible="{Binding HasEditorVideo}" IsEnabled="{Binding !IsRunning}"
+                    ToolTip.Tip="{Binding EditorClipHint}"
+                    Content="+ Текущий отрезок из редактора" />
+            <Button Grid.Column="2" Classes="pill" Command="{Binding ClearMergeClipsCommand}"
+                    IsEnabled="{Binding !IsRunning}" Content="Очистить" />
+            <TextBlock Grid.Column="3" Text="{Binding MergeCompatibilityHint}"
+                       FontSize="12" Foreground="#5DD5C9" VerticalAlignment="Center"
+                       HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
+          </Grid>
+
+          <!-- Clips list -->
+          <Border Grid.Row="1" Classes="panel" Padding="8">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <ItemsControl ItemsSource="{Binding MergeClips}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate DataType="vm:MergeClipEntryViewModel">
+                    <Border Classes="card" Padding="10,8" Margin="0,0,0,6">
+                      <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="8">
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                          <TextBlock Text="{Binding FileName}" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                          <TextBlock Text="{Binding MetaBadge}" FontSize="11" Foreground="#8C95AD" />
+                          <TextBlock Text="{Binding ValidationError}" FontSize="10.5" Foreground="#FF8A96"
+                                     IsVisible="{Binding HasValidationError}" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                          <TextBlock Text="От:" FontSize="11" Foreground="#9AA4BF" VerticalAlignment="Center" />
+                          <TextBox Text="{Binding StartText}" PlaceholderText="00:00" Width="78" FontSize="11.5" FontFamily="Consolas, monospace"
+                                   ToolTip.Tip="{Binding ValidationError}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                          <TextBlock Text="До:" FontSize="11" Foreground="#9AA4BF" VerticalAlignment="Center" />
+                          <TextBox Text="{Binding EndText}" PlaceholderText="конец" Width="78" FontSize="11.5" FontFamily="Consolas, monospace"
+                                   ToolTip.Tip="{Binding ValidationError}" />
+                        </StackPanel>
+
+                        <CheckBox Grid.Column="3" IsChecked="{Binding MuteAudio}" Content="Без звука" FontSize="11.5" VerticalAlignment="Center" />
+
+                        <Button Grid.Column="4" Classes="pill" Padding="7,3" Content="↑" ToolTip.Tip="Выше"
+                                Command="{Binding $parent[Window].((vm:ComposeViewModel)DataContext).MoveMergeClipUpCommand}"
+                                CommandParameter="{Binding}" />
+                        <Button Grid.Column="5" Classes="pill" Padding="7,3" Content="↓" ToolTip.Tip="Ниже"
+                                Command="{Binding $parent[Window].((vm:ComposeViewModel)DataContext).MoveMergeClipDownCommand}"
+                                CommandParameter="{Binding}" />
+                        <Button Grid.Column="6" Classes="pill" Padding="7,3" Content="✕" ToolTip.Tip="Удалить"
+                                Command="{Binding $parent[Window].((vm:ComposeViewModel)DataContext).RemoveMergeClipCommand}"
+                                CommandParameter="{Binding}" />
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+          </Border>
+
+          <!-- Merge-specific options -->
+          <Border Grid.Row="2" Classes="card" Padding="12,10">
+            <Grid ColumnDefinitions="*,*,*" RowDefinitions="Auto,Auto" ColumnSpacing="12" RowSpacing="8">
+              <CheckBox Grid.Row="0" Grid.Column="0" IsChecked="{Binding PreferFastConcat}"
+                        Content="Быстрая склейка без перекодирования (если совместимы)" FontSize="12" />
+              <CheckBox Grid.Row="0" Grid.Column="1" IsChecked="{Binding MuteMergeAudio}"
+                        Content="Убрать звук из итогового видео" FontSize="12" />
+              <StackPanel Grid.Row="0" Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <TextBlock Text="Имя файла:" FontSize="12" Foreground="#9AA4BF" VerticalAlignment="Center" />
+                <TextBox Text="{Binding MergeOutputFileName}" Width="180" FontSize="12" />
+              </StackPanel>
+
+              <StackPanel Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <TextBlock Text="Переход между клипами:" FontSize="12" Foreground="#9AA4BF" VerticalAlignment="Center" />
+                <ComboBox ItemsSource="{Binding TransitionOptions}" SelectedItem="{Binding SelectedTransition}" Width="240" FontSize="12" />
+                <TextBlock Text="Длительность (с):" FontSize="12" Foreground="#9AA4BF" VerticalAlignment="Center"
+                           IsVisible="{Binding IsTransitionEnabled}" />
+                <NumericUpDown Value="{Binding TransitionDurationSec}" Minimum="0.1" Maximum="3.0" Increment="0.1"
+                               FormatString="0.0" Width="105" IsVisible="{Binding IsTransitionEnabled}" />
+              </StackPanel>
+            </Grid>
+          </Border>
+        </Grid>
+      </TabItem>
+
+      <!-- ==================== TAB 1: PIP / OVERLAY ==================== -->
+      <TabItem Header="🖼 Наложение видео (PiP / Overlay)">
+        <Grid RowDefinitions="Auto,Auto,*" RowSpacing="10" Margin="4,10,4,4">
+
+          <!-- Base video card -->
+          <Border Grid.Row="0" Classes="card" Padding="12,10">
+            <Grid RowDefinitions="Auto,Auto" RowSpacing="8">
+              <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                  <TextBlock Text="Основное видео (фон)" FontSize="12" Foreground="#9AA4BF" />
+                  <TextBlock Text="{Binding PipBaseSummary}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+                <Button Grid.Column="1" Classes="pill" Command="{Binding UseEditorVideoAsPipBaseCommand}"
+                        IsVisible="{Binding HasEditorVideo}" IsEnabled="{Binding !IsRunning}"
+                        Content="Из редактора" />
+                <Button Grid.Column="2" Classes="accent" Padding="12,6" Click="OnSelectPipBaseClick"
+                        IsEnabled="{Binding !IsRunning}" Content="Выбрать основное..." />
+              </Grid>
+
+              <WrapPanel Grid.Row="1" Orientation="Horizontal">
+                <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,0,14,0" VerticalAlignment="Center">
+                  <TextBlock Text="От:" FontSize="11.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+                  <TextBox Text="{Binding PipBaseStartText}" Width="76" FontSize="11.5" FontFamily="Consolas, monospace" />
+                  <TextBlock Text="До:" FontSize="11.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+                  <TextBox Text="{Binding PipBaseEndText}" Width="76" FontSize="11.5" FontFamily="Consolas, monospace" />
+                </StackPanel>
+                <CheckBox IsChecked="{Binding PipMuteBaseAudio}" Content="Выкл. звук фона" FontSize="12" Margin="0,0,14,0" VerticalAlignment="Center" />
+                <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,14,0" VerticalAlignment="Center">
+                  <TextBlock Text="Громкость фона (%):" FontSize="11.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+                  <NumericUpDown Value="{Binding PipBaseAudioVolumePercent}" Minimum="0" Maximum="200" Increment="10" Width="100" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <TextBlock Text="Имя файла:" FontSize="11.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+                  <TextBox Text="{Binding PipOutputFileName}" Width="165" FontSize="12" />
+                </StackPanel>
+              </WrapPanel>
+            </Grid>
+          </Border>
+
+          <!-- Overlay toolbar -->
+          <Grid Grid.Row="1" ColumnDefinitions="Auto,*">
+            <Button Grid.Column="0" Classes="accent" Padding="12,6" Click="OnAddOverlayFilesClick"
+                    IsEnabled="{Binding !IsRunning}" Content="+ Добавить накладываемое видео (PiP)..." />
+            <TextBlock Grid.Column="1" Text="Поддерживается 1..N наложений с позицией, масштабом, прозрачностью, интервалом появления и микшированием звука."
+                       FontSize="11.5" Foreground="#8C95AD" VerticalAlignment="Center" Margin="12,0,0,0" TextTrimming="CharacterEllipsis" />
+          </Grid>
+
+          <!-- Overlay layers list -->
+          <Border Grid.Row="2" Classes="panel" Padding="8">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <ItemsControl ItemsSource="{Binding OverlayLayers}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate DataType="vm:OverlayLayerViewModel">
+                    <Border Classes="card" Padding="10,8" Margin="0,0,0,8">
+                      <StackPanel Spacing="8">
+                        <!-- Row 1: Title + actions -->
+                        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="6">
+                          <StackPanel Grid.Column="0">
+                            <TextBlock Text="{Binding FileName}" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding MetaBadge}" FontSize="11" Foreground="#8C95AD" />
+                          </StackPanel>
+                          <Button Grid.Column="1" Classes="pill" Padding="7,3" Content="↑" ToolTip.Tip="Слой ниже"
+                                  Command="{Binding $parent[Window].((vm:ComposeViewModel)DataContext).MoveOverlayUpCommand}"
+                                  CommandParameter="{Binding}" />
+                          <Button Grid.Column="2" Classes="pill" Padding="7,3" Content="↓" ToolTip.Tip="Слой выше"
+                                  Command="{Binding $parent[Window].((vm:ComposeViewModel)DataContext).MoveOverlayDownCommand}"
+                                  CommandParameter="{Binding}" />
+                          <Button Grid.Column="3" Classes="pill" Padding="7,3" Content="✕" ToolTip.Tip="Удалить слой"
+                                  Command="{Binding $parent[Window].((vm:ComposeViewModel)DataContext).RemoveOverlayCommand}"
+                                  CommandParameter="{Binding}" />
+                        </Grid>
+
+                        <!-- Row 2: Position + Scale + Opacity -->
+                        <WrapPanel Orientation="Horizontal">
+                          <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,0,12,4" VerticalAlignment="Center">
+                            <TextBlock Text="Позиция:" FontSize="11.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+                            <ComboBox ItemsSource="{Binding PositionOptions}" SelectedItem="{Binding SelectedPosition}" Width="170" FontSize="11.5" />
+                          </StackPanel>
+
+                          <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,0,12,4" VerticalAlignment="Center" IsVisible="{Binding IsCustomPosition}">
+                            <TextBlock Text="X%:" FontSize="11.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+                            <NumericUpDown Value="{Binding PositionXPercent}" Minimum="0" Maximum="100" Increment="5" Width="88" />
+                            <TextBlock Text="Y%:" FontSize="11.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+                            <NumericUpDown Value="{Binding PositionYPercent}" Minimum="0" Maximum="100" Increment="5" Width="88" />
+                          </StackPanel>
+
+                          <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,0,12,4" VerticalAlignment="Center">
+                            <TextBlock Text="Масштаб %:" FontSize="11.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+                            <NumericUpDown Value="{Binding ScalePercent}" Minimum="5" Maximum="100" Increment="5" Width="92" />
+                          </StackPanel>
+
+                          <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,0,12,4" VerticalAlignment="Center">
+                            <TextBlock Text="Непрозрачность %:" FontSize="11.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+                            <NumericUpDown Value="{Binding OpacityPercent}" Minimum="10" Maximum="100" Increment="10" Width="92" />
+                          </StackPanel>
+                        </WrapPanel>
+
+                        <!-- Row 3: Timing + Audio -->
+                        <WrapPanel Orientation="Horizontal">
+                          <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,0,12,0" VerticalAlignment="Center">
+                            <TextBlock Text="Появление на таймлайне с:" FontSize="11.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+                            <TextBox Text="{Binding TimelineStartText}" Width="70" FontSize="11.5" FontFamily="Consolas, monospace" />
+                            <TextBlock Text="до:" FontSize="11.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+                            <TextBox Text="{Binding TimelineEndText}" PlaceholderText="авто" Width="70" FontSize="11.5" FontFamily="Consolas, monospace" />
+                          </StackPanel>
+
+                          <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,0,12,0" VerticalAlignment="Center">
+                            <TextBlock Text="Обрезка слоя с:" FontSize="11.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+                            <TextBox Text="{Binding SourceStartText}" Width="70" FontSize="11.5" FontFamily="Consolas, monospace" />
+                            <TextBlock Text="до:" FontSize="11.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+                            <TextBox Text="{Binding SourceEndText}" PlaceholderText="конец" Width="70" FontSize="11.5" FontFamily="Consolas, monospace" />
+                          </StackPanel>
+
+                          <CheckBox IsChecked="{Binding IncludeAudio}" IsEnabled="{Binding HasAudio}"
+                                    Content="Звук слоя" FontSize="11.5" Margin="0,0,8,0" VerticalAlignment="Center" />
+                          <NumericUpDown Value="{Binding AudioVolumePercent}" Minimum="0" Maximum="200" Increment="10"
+                                         Width="88" IsEnabled="{Binding IncludeAudio}" ToolTip.Tip="Громкость звука наложения (%)" />
+                        </WrapPanel>
+                      </StackPanel>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+          </Border>
+        </Grid>
+      </TabItem>
+    </TabControl>
+
+    <!-- SHARED ENCODING PARAMETERS BAR -->
+    <Border Grid.Row="1" Classes="card" Padding="12,9">
+      <WrapPanel Orientation="Horizontal">
+        <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,12,4" VerticalAlignment="Center">
+          <TextBlock Text="Формат:" FontSize="11.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+          <ComboBox ItemsSource="{Binding ContainerOptions}" SelectedItem="{Binding SelectedContainer}" Width="115" FontSize="11.5" />
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,12,4" VerticalAlignment="Center">
+          <TextBlock Text="Видео:" FontSize="11.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+          <ComboBox ItemsSource="{Binding VideoCodecOptions}" SelectedItem="{Binding SelectedVideoCodec}" Width="170" FontSize="11.5" />
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,12,4" VerticalAlignment="Center">
+          <TextBlock Text="Аудио:" FontSize="11.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+          <ComboBox ItemsSource="{Binding AudioCodecOptions}" SelectedItem="{Binding SelectedAudioCodec}" Width="92" FontSize="11.5" />
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,12,4" VerticalAlignment="Center">
+          <TextBlock Text="Разрешение:" FontSize="11.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+          <ComboBox ItemsSource="{Binding ResolutionOptions}" SelectedItem="{Binding SelectedResolution}" Width="175" FontSize="11.5" />
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,12,4" VerticalAlignment="Center">
+          <TextBlock Text="Вписывание:" FontSize="11.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+          <ComboBox ItemsSource="{Binding FitModeOptions}" SelectedItem="{Binding SelectedFitMode}" Width="168" FontSize="11.5" />
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,0,4" VerticalAlignment="Center">
+          <TextBlock Text="FPS:" FontSize="11.5" Foreground="#9AA4BF" VerticalAlignment="Center" />
+          <ComboBox ItemsSource="{Binding FpsOptions}" SelectedItem="{Binding SelectedFps}" Width="150" FontSize="11.5" />
+        </StackPanel>
+      </WrapPanel>
+    </Border>
+
+    <!-- FOOTER: PROGRESS, RESULT & ACTIONS -->
+    <Border Grid.Row="2" Classes="panel" Padding="12,10">
+      <Grid RowDefinitions="Auto,Auto" RowSpacing="8">
+        <!-- Progress / Result row -->
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="10">
+          <StackPanel Grid.Column="0" Spacing="4">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding StatusText}" FontSize="12" Foreground="#DCE1EE" TextTrimming="CharacterEllipsis" />
+              <TextBlock Grid.Column="1" Text="{Binding ProgressStatsText}" FontSize="11.5" Foreground="#9AA4BF" />
+            </Grid>
+            <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressPercent}" Height="6" IsVisible="{Binding IsRunning}" />
+            <TextBlock Text="{Binding LastResultSummary}" FontSize="12" Foreground="#5DD5C9"
+                       IsVisible="{Binding HasLastResult}" TextTrimming="CharacterEllipsis" />
+          </StackPanel>
+
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" IsVisible="{Binding HasLastResult}">
+            <Button Classes="pill" Command="{Binding RevealLastOutputCommand}" Content="📁 Показать в папке" />
+          </StackPanel>
+        </Grid>
+
+        <!-- Action buttons -->
+        <Grid Grid.Row="1" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+          <TextBlock Grid.Column="0" FontSize="11.5" Foreground="#7E879E" VerticalAlignment="Center"
+                     Text="{Binding OutputDirectory, StringFormat='Папка сохранения: {0}'}"
+                     TextTrimming="CharacterEllipsis" />
+          <Button Grid.Column="1" Classes="pill" Command="{Binding CancelRunCommand}"
+                  IsVisible="{Binding IsRunning}" Content="⏹ Отменить" />
+          <Button Grid.Column="2" Classes="pill" Padding="16,8" Click="OnCloseClick"
+                  IsEnabled="{Binding !IsRunning}" Content="Закрыть" />
+          <Button Grid.Column="3" Classes="accent" Padding="18,8" Command="{Binding RunPrimaryActionCommand}"
+                  IsEnabled="{Binding CanRunPrimaryAction}" Content="{Binding PrimaryActionLabel}" />
+        </Grid>
+      </Grid>
+    </Border>
+
+  </Grid>
+</Window>

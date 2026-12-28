@@ -1,0 +1,51 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="ClipCutter.Views.ErrorDialogWindow"
+        Title="Ошибка — Clip Cutter"
+        Width="620" Height="440"
+        MinWidth="480" MinHeight="340"
+        WindowStartupLocation="CenterOwner"
+        CanResize="True"
+        Background="#12141A">
+  <Grid RowDefinitions="Auto,*,Auto" Margin="18" RowSpacing="12">
+    <!-- Header & summary -->
+    <Border Grid.Row="0" Classes="card" Padding="14" BorderBrush="#6B2B36" Background="#25171C">
+      <StackPanel Spacing="6">
+        <TextBlock x:Name="TitleBlock" Text="Произошла ошибка" FontSize="15" FontWeight="SemiBold" Foreground="#FF8A96" />
+        <TextBlock x:Name="SummaryBlock" TextWrapping="Wrap" FontSize="13" Foreground="#ECEEF4" />
+      </StackPanel>
+    </Border>
+
+    <!-- Expandable / scrollable technical details -->
+    <Grid Grid.Row="1" RowDefinitions="Auto,*,Auto">
+      <TextBlock Grid.Row="0" Text="Технические детали и последние записи журнала:" FontSize="11.5" Foreground="#9AA4BF" Margin="0,0,0,6" />
+      <TextBox Grid.Row="1"
+               x:Name="DetailsBox"
+               IsReadOnly="True"
+               AcceptsReturn="True"
+               TextWrapping="Wrap"
+               FontFamily="Consolas, Cascadia Mono, monospace"
+               FontSize="11.5"
+               Background="#171A22"
+               Foreground="#C9D0E0"
+               ScrollViewer.VerticalScrollBarVisibility="Auto" />
+      <CheckBox Grid.Row="2"
+                x:Name="AnonymizePathsCheckBox"
+                IsChecked="True"
+                IsCheckedChanged="OnAnonymizeChanged"
+                Content="Обезличить личные пути пользователя (рекомендуется для публикации в GitHub Issues)"
+                FontSize="11.5"
+                Foreground="#9AA4BF"
+                Margin="0,6,0,0" />
+    </Grid>
+
+    <!-- Actions -->
+    <Grid Grid.Row="2" ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
+      <Button Grid.Column="0" x:Name="CopyLogButton" Classes="accent" Click="OnCopyLogClick" Content="📋 Скопировать лог" />
+      <Button Grid.Column="1" Classes="pill" Click="OnOpenLogsClick" Content="📁 Папка логов" />
+      <TextBlock Grid.Column="2" x:Name="FeedbackBlock" FontSize="11.5" Foreground="#5CE0B2"
+                 VerticalAlignment="Center" Margin="6,0" TextTrimming="CharacterEllipsis" />
+      <Button Grid.Column="3" Classes="pill" Padding="16,8" Click="OnCloseClick" Content="Закрыть" />
+    </Grid>
+  </Grid>
+</Window>
