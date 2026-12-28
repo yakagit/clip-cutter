@@ -40,9 +40,10 @@ jobs:
           if ($encoders -notmatch '\blibx264\b') { throw "Required encoder libx264 is missing in bundled FFmpeg." }
           if ($encoders -notmatch '\baac\b') { throw "Required encoder aac is missing in bundled FFmpeg." }
 
-      - name: Download verified libmpv-2.dll
+      - name: Download verified libmpv-2.dll & fallback vulkan-1.dll
         run: |
           .\desktop\scripts\download-libmpv.ps1
+          .\desktop\scripts\download-vulkan-loader.ps1
 
       - name: Restore & Build (Release, zero warnings)
         env:

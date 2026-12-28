@@ -5,6 +5,17 @@ All notable changes to **Clip Cutter** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-rc.3] - 2026-12-28
+
+### Added
+- **In-App 1-Click Updater & Prerelease (RC) Channel:**
+  - `GitHubReleaseService` now automatically tracks newer RC builds and final releases when running a prerelease (e.g. `rc.2 → rc.3 → 1.0.0`), plus an optional **«Проверять предрелизы (RC / beta)»** toggle in Settings for stable users.
+  - Added **«⬇ Обновить сейчас»** / **«⬇ Скачать и обновить»** directly in the update banner and Settings: downloads `ClipCutter-vX.Y.Z-win-x64-setup.exe` with live progress, verifies SHA-256 against `SHA256SUMS.txt` from the same GitHub Release, launches Inno Setup in-place (`/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS`), and automatically restarts Clip Cutter.
+- **Fallback Khronos Vulkan Loader (`fallback/vulkan-1.dll`) for Zero-Driver PCs:**
+  - Bundled official Apache-2.0 Khronos/LunarG `vulkan-1.dll` (`1.4.370.0`) inside `fallback/vulkan-1.dll` and loaded **only** if `C:\Windows\System32\vulkan-1.dll` is absent — zero conflict with GPU drivers while guaranteeing `libmpv-2.dll` loads cleanly on VMs, RDP, fresh Windows installs, and older Intel GPUs.
+- **1-Click `libmpv-2.dll` Auto-Recovery (`LibMpvInstallerService`):**
+  - Added SHA-256 verified 1-click download & recovery for `libmpv-2.dll` right from the missing-libmpv banner, Settings, and First-Run Wizard.
+
 ## [1.0.0-rc.2] - 2026-12-28
 
 ### Added

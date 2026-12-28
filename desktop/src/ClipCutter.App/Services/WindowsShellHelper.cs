@@ -61,6 +61,44 @@ public static partial class WindowsShellHelper
         }
     }
 
+    /// <summary>
+    /// Launches a SHA-256 verified Clip Cutter Inno Setup installer for in-place self-update.
+    /// Installed copies update smoothly with /SILENT and auto-restart; portable copies open the standard wizard.
+    /// </summary>
+    public static ShellOperationResult LaunchUpdateInstaller(string installerPath)
+    {
+        if (string.IsNullOrWhiteSpace(installerPath))
+            return new ShellOperationResult(false, "Путь к установщику обновления не указан.");
+
+        try
+        {
+            var full = Path.GetFullPath(installerPath);
+            if (!File.Exists(full) || !full.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                return new ShellOperationResult(false, $"Установщик обновления не найден: {full}");
+
+            var appDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppContext.BaseDirectory));
+            var isInstalledCopy = File.Exists(Path.Combine(appDir, "unins000.exe"));
+
+            var args = isInstalledCopy
+                ? $"/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /DIR=\"{appDir}\""
+                : "/CLOSEAPPLICATIONS /RESTARTAPPLICATIONS";
+
+            AppLogger.Info("Updates", $"Launching verified installer '{full}' (installedCopy={isInstalledCopy})...");
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = full,
+                Arguments = args,
+                UseShellExecute = true
+            });
+            return new ShellOperationResult(true);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("Updates", $"Failed to launch update installer '{installerPath}'.", ex);
+            return new ShellOperationResult(false, $"Не удалось запустить установщик обновления: {ex.Message}");
+        }
+    }
+
     public static ShellOperationResult OpenFolder(string folderPath)
     {
         if (string.IsNullOrWhiteSpace(folderPath))

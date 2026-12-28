@@ -34,6 +34,7 @@ public partial class MainWindow : Window
         if (Vm is null) return;
         Vm.ErrorDialogRequested += ShowError;
         Vm.FfmpegRecoveryRequested += HandleFfmpegRecoveryAsync;
+        Vm.AppShutdownRequested += OnAppShutdownRequested;
         RunSafeAsync(async () =>
         {
             if (Vm.NeedsFirstRunWizard)
@@ -101,6 +102,11 @@ public partial class MainWindow : Window
         if (Vm is null) return;
         var dlg = new SettingsWindow(Vm.CurrentSettings, initialTabIndex);
         var updated = await dlg.ShowDialog<AppSettings?>(this);
+        if (dlg.AppShutdownRequested)
+        {
+            Close();
+            return;
+        }
         if (updated is not null)
         {
             Vm.ApplySettings(updated, persist: true);
@@ -111,6 +117,8 @@ public partial class MainWindow : Window
             await OpenFirstRunWizardAsync();
         }
     }
+
+    private void OnAppShutdownRequested() => Close();
 
     private void OnOpenComposeClick(object? sender, RoutedEventArgs e) =>
         RunSafeAsync(async () =>
@@ -158,6 +166,7 @@ public partial class MainWindow : Window
         {
             Vm.ErrorDialogRequested -= ShowError;
             Vm.FfmpegRecoveryRequested -= HandleFfmpegRecoveryAsync;
+            Vm.AppShutdownRequested -= OnAppShutdownRequested;
         }
         base.OnClosed(e);
     }

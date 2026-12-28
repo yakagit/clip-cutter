@@ -74,9 +74,10 @@ jobs:
           if ($encoders -notmatch '\blibx264\b') { throw "Required encoder libx264 is missing in bundled FFmpeg." }
           if ($encoders -notmatch '\baac\b') { throw "Required encoder aac is missing in bundled FFmpeg." }
 
-      - name: Download verified libmpv-2.dll
+      - name: Download verified libmpv-2.dll & fallback vulkan-1.dll
         run: |
           .\desktop\scripts\download-libmpv.ps1
+          .\desktop\scripts\download-vulkan-loader.ps1
 
       - name: Run Tests
         env:
@@ -125,8 +126,8 @@ jobs:
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zipPath))
           try {
-            $entries = $archive.Entries | ForEach-Object { $_.FullName }
-            foreach ($required in @('ClipCutter.exe', 'libmpv-2.dll', 'ffmpeg.exe', 'ffprobe.exe', 'LICENSE', 'THIRD-PARTY-NOTICES.md')) {
+            $entries = $archive.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }
+            foreach ($required in @('ClipCutter.exe', 'libmpv-2.dll', 'fallback/vulkan-1.dll', 'ffmpeg.exe', 'ffprobe.exe', 'LICENSE', 'THIRD-PARTY-NOTICES.md')) {
               if ($entries -notcontains $required) {
                 throw "Portable ZIP is missing required file: $required"
               }

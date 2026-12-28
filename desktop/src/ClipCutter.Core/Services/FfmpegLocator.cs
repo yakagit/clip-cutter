@@ -60,6 +60,48 @@ public static class FfmpegLocator
         }
     }
 
+    /// <summary>
+    /// Writable per-user directory where Clip Cutter stores auto-downloaded native libraries (libmpv-2.dll).
+    /// </summary>
+    public static string ManagedNativeDirectory
+    {
+        get
+        {
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return string.IsNullOrWhiteSpace(localAppData)
+                ? Path.Combine(AppContext.BaseDirectory, "native")
+                : Path.Combine(localAppData, "ClipCutter", "native");
+        }
+    }
+
+    /// <summary>
+    /// Locates the bundled fallback Khronos vulkan-1.dll (used ONLY when System32\vulkan-1.dll is absent).
+    /// </summary>
+    public static string? LocateFallbackVulkanLoader()
+    {
+        var baseDir = AppContext.BaseDirectory;
+        var candidates = new[]
+        {
+            Path.Combine(baseDir, "fallback", "vulkan-1.dll"),
+            Path.Combine(baseDir, "runtimes", "win-x64", "native", "fallback", "vulkan-1.dll"),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "..", "native", "win-x64", "fallback", "vulkan-1.dll")),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "native", "win-x64", "fallback", "vulkan-1.dll")),
+            Path.Combine(ManagedNativeDirectory, "fallback", "vulkan-1.dll")
+        };
+
+        foreach (var candidate in candidates)
+        {
+            try
+            {
+                if (File.Exists(candidate))
+                    return candidate;
+            }
+            catch { }
+        }
+
+        return null;
+    }
+
     public static void SetCustomPaths(string? ffmpegPath, string? ffprobePath, string? libMpvPath)
     {
         lock (SyncLock)
@@ -255,6 +297,17 @@ public static class FfmpegLocator
         CancellationToken ct = default)
     {
         using var installer = new FfmpegInstallerService();
+        return await installer.InstallAsync(progress, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Downloads and installs verified universal x86_64 libmpv-2.dll directly into per-user AppData.
+    /// </summary>
+    public static async Task<LibMpvInstallResult> InstallLibMpvAsync(
+        IProgress<LibMpvInstallProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        using var installer = new LibMpvInstallerService();
         return await installer.InstallAsync(progress, ct).ConfigureAwait(false);
     }
 

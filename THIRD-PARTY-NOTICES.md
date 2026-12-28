@@ -40,3 +40,9 @@ Binary distributions of Clip Cutter (Windows Installer and Portable ZIP) include
 - **Pinned Release Tag:** `9.1` (`ffmpeg-9.1-essentials_build.7z` / `ffmpeg-9.1-essentials_build.zip`)
 - **License:** GPLv3+ / LGPLv2.1+ depending on build configuration and linked libraries (see [FFmpeg Legal](https://ffmpeg.org/legal.html)).
 - **Source Code Availability:** Official build information and upstream source references for the bundled `ffmpeg.exe` and `ffprobe.exe` are published at `https://github.com/GyanD/codexffmpeg/releases/tag/9.1` and `https://ffmpeg.org/download.html`. Clip Cutter invokes `ffmpeg.exe` and `ffprobe.exe` strictly as separate external command-line processes. Users may replace `ffmpeg.exe` and `ffprobe.exe` with their own compatible builds via **Settings → Tools & GPU** or in the application directory.
+
+## 7. Khronos Vulkan Loader (`fallback/vulkan-1.dll`)
+- **Project:** [KhronosGroup/Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) (via [LunarG Vulkan Runtime](https://vulkan.lunarg.com/sdk/home))
+- **Pinned Version:** `1.4.370.0` (`VulkanRT-X64-1.4.370.0-Components.zip`, `x64/vulkan-1.dll`)
+- **License:** Apache License 2.0
+- **Usage:** Placed in `fallback/vulkan-1.dll` and loaded **only** if the operating system does not provide `C:\Windows\System32\vulkan-1.dll` (for example on virtual machines, RDP sessions, or older integrated GPUs without Vulkan drivers), ensuring `libmpv-2.dll` loads cleanly without interfering with installed GPU drivers.

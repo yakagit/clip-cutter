@@ -33,6 +33,14 @@
     </Content>
   </ItemGroup>
 
+  <ItemGroup Condition="Exists('..\..\native\win-x64\fallback\vulkan-1.dll')">
+    <Content Include="..\..\native\win-x64\fallback\vulkan-1.dll">
+      <Link>fallback\vulkan-1.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
   <ItemGroup Condition="Exists('..\..\native\win-x64\ffmpeg.exe')">
     <Content Include="..\..\native\win-x64\ffmpeg.exe">
       <Link>ffmpeg.exe</Link>
@@ -65,6 +73,11 @@
   <Target Name="RequireLibMpvForRelease" BeforeTargets="BeforeBuild;PrepareForPublish"
           Condition="'$(RequireLibMpv)' == 'true' And !Exists('..\..\native\win-x64\libmpv-2.dll')">
     <Error Text="libmpv-2.dll is required for release packaging. Run desktop/scripts/download-libmpv.ps1 first." />
+  </Target>
+
+  <Target Name="RequireFallbackVulkanForRelease" BeforeTargets="BeforeBuild;PrepareForPublish"
+          Condition="'$(RequireLibMpv)' == 'true' And !Exists('..\..\native\win-x64\fallback\vulkan-1.dll')">
+    <Error Text="fallback/vulkan-1.dll is required for release packaging. Run desktop/scripts/download-vulkan-loader.ps1 first." />
   </Target>
 
   <Target Name="RequireFfmpegForRelease" BeforeTargets="BeforeBuild;PrepareForPublish"

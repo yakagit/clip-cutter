@@ -57,12 +57,20 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _loopRangeEnabled;
     [ObservableProperty] private int _maxRecentVideos;
     [ObservableProperty] private bool _checkForUpdatesOnStartup;
+    [ObservableProperty] private bool _includePrereleaseUpdates;
 
     // Update check state
+    private UpdateCheckResult? _foundUpdateResult;
+    private CancellationTokenSource? _updateDownloadCts;
+    public event Action? AppShutdownRequested;
+
     public string CurrentVersionDisplay => $"Текущая версия: Clip Cutter v{GitHubReleaseService.ReadCurrentVersionFromAssembly()}";
     [ObservableProperty] private bool _isCheckingUpdates;
+    [ObservableProperty] private bool _isDownloadingUpdate;
+    [ObservableProperty] private double _updateDownloadPercent;
     [ObservableProperty] private string _updateCheckStatusText = "Нажмите «Проверить сейчас» для ручной проверки релизов на GitHub.";
     [ObservableProperty] private string? _foundUpdateUrl;
+    [ObservableProperty] private bool _canInstallFoundUpdate;
     public bool HasFoundUpdateUrl => !string.IsNullOrWhiteSpace(FoundUpdateUrl);
     partial void OnFoundUpdateUrlChanged(string? value) => OnPropertyChanged(nameof(HasFoundUpdateUrl));
 
@@ -98,6 +106,9 @@ public sealed partial class SettingsViewModel : ObservableObject
         _installCts?.Cancel();
         _installCts?.Dispose();
         _installCts = null;
+        _updateDownloadCts?.Cancel();
+        _updateDownloadCts?.Dispose();
+        _updateDownloadCts = null;
     }
 
     // Wizard step state (0, 1, 2)
@@ -139,6 +150,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         _loopRangeEnabled = _original.LoopRangeEnabled;
         _maxRecentVideos = _original.MaxRecentVideos;
         _checkForUpdatesOnStartup = _original.CheckForUpdatesOnStartup;
+        _includePrereleaseUpdates = _original.IncludePrereleaseUpdates;
 
         _customFfmpegPath = _original.CustomFfmpegPath ?? string.Empty;
         _customFfprobePath = _original.CustomFfprobePath ?? string.Empty;
@@ -277,6 +289,42 @@ public sealed partial class SettingsViewModel : ObservableObject
     }
 
     [RelayCommand]
+    public async Task InstallLibMpvAsync()
+    {
+        if (IsInstallingFfmpeg) return;
+        _installCts?.Cancel();
+        _installCts?.Dispose();
+        _installCts = new CancellationTokenSource();
+        var ct = _installCts.Token;
+
+        IsInstallingFfmpeg = true;
+        FfmpegInstallPercent = 0;
+        SetupStatusMessage = "Загрузка официальной библиотеки libmpv-2.dll (SHA-256)...";
+
+        try
+        {
+            var progress = new Progress<LibMpvInstallProgress>(p => Dispatcher.UIThread.Post(() =>
+            {
+                FfmpegInstallPercent = p.Percent;
+                SetupStatusMessage = p.Message;
+            }));
+
+            var res = await FfmpegLocator.InstallLibMpvAsync(progress, ct);
+            Dispatcher.UIThread.Post(() => SetupStatusMessage = res.Message);
+            if (res.Success)
+            {
+                if (!string.IsNullOrWhiteSpace(CustomLibMpvPath) && !File.Exists(CustomLibMpvPath.Trim()))
+                    CustomLibMpvPath = string.Empty;
+                await RunDiagnosticsAsync();
+            }
+        }
+        finally
+        {
+            Dispatcher.UIThread.Post(() => IsInstallingFfmpeg = false);
+        }
+    }
+
+    [RelayCommand]
     private void CancelFfmpegInstall()
     {
         _installCts?.Cancel();
@@ -285,19 +333,26 @@ public sealed partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     public async Task CheckUpdatesNowAsync()
     {
-        if (IsCheckingUpdates) return;
+        if (IsCheckingUpdates || IsDownloadingUpdate) return;
         IsCheckingUpdates = true;
+        _foundUpdateResult = null;
         FoundUpdateUrl = null;
+        CanInstallFoundUpdate = false;
         UpdateCheckStatusText = "Проверка обновлений на GitHub...";
 
         try
         {
             using var svc = new GitHubReleaseService();
-            var res = await svc.CheckAsync(skippedVersion: null, manualCheck: true);
+            var res = await svc.CheckAsync(
+                skippedVersion: null,
+                manualCheck: true,
+                includePrereleases: IncludePrereleaseUpdates);
             Dispatcher.UIThread.Post(() =>
             {
                 UpdateCheckStatusText = res.Message ?? "Проверка завершена.";
-                FoundUpdateUrl = res.Status == UpdateCheckStatus.UpdateAvailable ? res.ReleaseUrl : null;
+                _foundUpdateResult = res.Status == UpdateCheckStatus.UpdateAvailable ? res : null;
+                FoundUpdateUrl = _foundUpdateResult?.ReleaseUrl;
+                CanInstallFoundUpdate = _foundUpdateResult?.CanDownloadInstaller == true;
             });
         }
         catch (Exception ex)
@@ -309,6 +364,57 @@ public sealed partial class SettingsViewModel : ObservableObject
         {
             Dispatcher.UIThread.Post(() => IsCheckingUpdates = false);
         }
+    }
+
+    [RelayCommand]
+    private async Task InstallFoundUpdateAsync()
+    {
+        if (IsDownloadingUpdate || _foundUpdateResult is null || !_foundUpdateResult.CanDownloadInstaller)
+            return;
+
+        _updateDownloadCts?.Cancel();
+        _updateDownloadCts?.Dispose();
+        _updateDownloadCts = new CancellationTokenSource();
+        var ct = _updateDownloadCts.Token;
+
+        IsDownloadingUpdate = true;
+        UpdateDownloadPercent = 0;
+
+        try
+        {
+            using var svc = new GitHubReleaseService();
+            var progress = new Progress<UpdateDownloadProgress>(p => Dispatcher.UIThread.Post(() =>
+            {
+                UpdateDownloadPercent = p.Percent;
+                UpdateCheckStatusText = p.Message;
+            }));
+
+            var dl = await svc.DownloadVerifiedInstallerAsync(_foundUpdateResult, progress, ct: ct);
+            if (dl.Success && !string.IsNullOrWhiteSpace(dl.InstallerPath))
+            {
+                var launch = WindowsShellHelper.LaunchUpdateInstaller(dl.InstallerPath);
+                if (launch.Success)
+                {
+                    Dispatcher.UIThread.Post(() => AppShutdownRequested?.Invoke());
+                    return;
+                }
+                Dispatcher.UIThread.Post(() => UpdateCheckStatusText = launch.ErrorMessage ?? "Не удалось запустить установщик.");
+            }
+            else
+            {
+                Dispatcher.UIThread.Post(() => UpdateCheckStatusText = dl.Message);
+            }
+        }
+        finally
+        {
+            Dispatcher.UIThread.Post(() => IsDownloadingUpdate = false);
+        }
+    }
+
+    [RelayCommand]
+    private void CancelFoundUpdateDownload()
+    {
+        _updateDownloadCts?.Cancel();
     }
 
     [RelayCommand]
@@ -353,6 +459,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         result.LoopRangeEnabled = LoopRangeEnabled;
         result.MaxRecentVideos = Math.Clamp(MaxRecentVideos, 20, 2000);
         result.CheckForUpdatesOnStartup = CheckForUpdatesOnStartup;
+        result.IncludePrereleaseUpdates = IncludePrereleaseUpdates;
         result.CustomFfmpegPath = string.IsNullOrWhiteSpace(CustomFfmpegPath) ? null : CustomFfmpegPath.Trim();
         result.CustomFfprobePath = string.IsNullOrWhiteSpace(CustomFfprobePath) ? null : CustomFfprobePath.Trim();
         result.CustomLibMpvPath = string.IsNullOrWhiteSpace(CustomLibMpvPath) ? null : CustomLibMpvPath.Trim();

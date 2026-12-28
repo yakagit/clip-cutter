@@ -57,6 +57,7 @@ public sealed class AppSettings
     public bool LoopRangeEnabled { get; set; } = true;
     public double Volume { get; set; } = 85;
     public bool CheckForUpdatesOnStartup { get; set; } = true;
+    public bool IncludePrereleaseUpdates { get; set; } = false;
     public string? SkippedUpdateVersion { get; set; }
 
     public static AppSettings CreateDefaults()
@@ -84,6 +85,7 @@ public sealed class AppSettings
             LoopRangeEnabled = true,
             Volume = 85,
             CheckForUpdatesOnStartup = true,
+            IncludePrereleaseUpdates = false,
             SkippedUpdateVersion = null
         };
     }
@@ -105,6 +107,7 @@ public sealed class AppSettings
         LoopRangeEnabled = LoopRangeEnabled,
         Volume = Volume,
         CheckForUpdatesOnStartup = CheckForUpdatesOnStartup,
+        IncludePrereleaseUpdates = IncludePrereleaseUpdates,
         SkippedUpdateVersion = SkippedUpdateVersion
     };
 }

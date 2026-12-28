@@ -299,4 +299,13 @@ public sealed class FfmpegInstallerAndRecoveryTests
         var system = @"C:\ffmpeg\bin\ffmpeg.exe";
         Assert.Equal("системный (PATH / WinGet)", FfmpegLocator.DescribeFfmpegSource(system));
     }
+
+    [Fact]
+    public void FfmpegLocator_LocateFallbackVulkanLoader_FindsBundledFallbackWhenPresent()
+    {
+        var found = FfmpegLocator.LocateFallbackVulkanLoader();
+        Assert.NotNull(found);
+        Assert.True(File.Exists(found));
+        Assert.EndsWith("vulkan-1.dll", found, StringComparison.OrdinalIgnoreCase);
+    }
 }

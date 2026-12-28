@@ -110,9 +110,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public MpvPlayerController Player { get; } = new();
     public event Action<string, string, Exception?>? ErrorDialogRequested;
     public event Func<FfmpegMissingException, Task<bool>>? FfmpegRecoveryRequested;
+    public event Action? AppShutdownRequested;
 
     [ObservableProperty] private bool _isFfmpegMissingBannerVisible;
     [ObservableProperty] private bool _isLibMpvMissingBannerVisible;
+    [ObservableProperty] private bool _isInstallingLibMpv;
+    [ObservableProperty] private double _libMpvInstallPercent;
+    [ObservableProperty] private string _libMpvBannerText = "Библиотека предпросмотра libmpv-2.dll не найдена. Не переносите ClipCutter.exe отдельно от папки программы или восстановите её в 1 клик.";
 
     [ObservableProperty] private VideoInfo? _currentVideo;
     [ObservableProperty] private bool _hasVideo;
@@ -157,7 +161,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private IReadOnlyList<string>? _filmstripPaths;
 
     // Update notification banner state
+    private UpdateCheckResult? _availableUpdate;
+    private CancellationTokenSource? _updateDownloadCts;
     [ObservableProperty] private bool _isUpdateBannerVisible;
+    [ObservableProperty] private bool _isDownloadingUpdate;
+    [ObservableProperty] private double _updateDownloadPercent;
+    [ObservableProperty] private bool _canInstallUpdateInApp;
     [ObservableProperty] private string _updateBannerText = "";
     [ObservableProperty] private string? _updateReleaseUrl;
     [ObservableProperty] private string? _updateAvailableVersion;
@@ -465,6 +474,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             var result = await _updateService.CheckAsync(
                 skippedVersion: _settings.SkippedUpdateVersion,
                 manualCheck: false,
+                includePrereleases: _settings.IncludePrereleaseUpdates,
                 ct: ct).ConfigureAwait(false);
 
             if (ct.IsCancellationRequested)
@@ -474,12 +484,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             {
                 Dispatcher.UIThread.Post(() =>
                 {
+                    _availableUpdate = result;
                     UpdateAvailableVersion = result.LatestVersion;
                     UpdateReleaseUrl = result.ReleaseUrl;
+                    CanInstallUpdateInApp = result.CanDownloadInstaller;
                     UpdateReleaseNotesTooltip = string.IsNullOrWhiteSpace(result.ReleaseNotes)
                         ? "Открыть страницу релиза GitHub"
                         : result.ReleaseNotes;
-                    UpdateBannerText = $"Доступно обновление Clip Cutter {result.LatestVersion} (установлена {result.CurrentVersion})";
+                    var preTag = result.IsPrerelease ? " (предрелиз)" : "";
+                    UpdateBannerText = $"Доступно обновление Clip Cutter {result.LatestVersion}{preTag} (установлена {result.CurrentVersion})";
                     IsUpdateBannerVisible = true;
                 });
             }
@@ -491,6 +504,99 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         catch (Exception ex)
         {
             AppLogger.Debug("Updates", $"Background startup update check failed: {ex.Message}");
+        }
+    }
+
+    [RelayCommand]
+    private async Task InstallUpdateNowAsync()
+    {
+        if (IsDownloadingUpdate || _availableUpdate is null || !_availableUpdate.CanDownloadInstaller)
+            return;
+
+        _updateDownloadCts?.Cancel();
+        _updateDownloadCts?.Dispose();
+        _updateDownloadCts = new CancellationTokenSource();
+        var ct = _updateDownloadCts.Token;
+
+        IsDownloadingUpdate = true;
+        UpdateDownloadPercent = 0;
+        var originalBanner = UpdateBannerText;
+
+        try
+        {
+            var progress = new Progress<UpdateDownloadProgress>(p => Dispatcher.UIThread.Post(() =>
+            {
+                UpdateDownloadPercent = p.Percent;
+                UpdateBannerText = p.Message;
+            }));
+
+            var dl = await _updateService.DownloadVerifiedInstallerAsync(_availableUpdate, progress, ct: ct);
+            if (dl.Success && !string.IsNullOrWhiteSpace(dl.InstallerPath))
+            {
+                var launch = WindowsShellHelper.LaunchUpdateInstaller(dl.InstallerPath);
+                if (launch.Success)
+                {
+                    StatusMessage = "Установщик обновления запущен. Clip Cutter перезапустится автоматически...";
+                    AppShutdownRequested?.Invoke();
+                    return;
+                }
+
+                UpdateBannerText = launch.ErrorMessage ?? "Не удалось запустить установщик обновления.";
+                StatusMessage = UpdateBannerText;
+            }
+            else if (dl.WasCancelled)
+            {
+                UpdateBannerText = originalBanner;
+                StatusMessage = "Загрузка обновления отменена.";
+            }
+            else
+            {
+                UpdateBannerText = dl.Message;
+                StatusMessage = dl.Message;
+            }
+        }
+        finally
+        {
+            IsDownloadingUpdate = false;
+        }
+    }
+
+    [RelayCommand]
+    private void CancelUpdateDownload()
+    {
+        _updateDownloadCts?.Cancel();
+    }
+
+    [RelayCommand]
+    private async Task InstallLibMpvFromBannerAsync()
+    {
+        if (IsInstallingLibMpv) return;
+        IsInstallingLibMpv = true;
+        LibMpvInstallPercent = 0;
+
+        try
+        {
+            var progress = new Progress<LibMpvInstallProgress>(p => Dispatcher.UIThread.Post(() =>
+            {
+                LibMpvInstallPercent = p.Percent;
+                LibMpvBannerText = p.Message;
+            }));
+
+            var res = await FfmpegLocator.InstallLibMpvAsync(progress);
+            if (res.Success)
+            {
+                RefreshToolStatusSummary();
+                StatusMessage = res.Message;
+            }
+            else
+            {
+                LibMpvBannerText = res.Message;
+                StatusMessage = res.Message;
+            }
+        }
+        finally
+        {
+            IsInstallingLibMpv = false;
         }
     }
 
@@ -1857,6 +1963,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         catch (Exception ex) { AppLogger.Debug("Settings", $"Save on exit warning: {ex.Message}"); }
 
         _foldersWatcher.Dispose();
+        _updateDownloadCts?.Cancel();
+        _updateDownloadCts?.Dispose();
         _updateService.Dispose();
         _loadAssetsCts?.Cancel();
         _loadAssetsCts?.Dispose();

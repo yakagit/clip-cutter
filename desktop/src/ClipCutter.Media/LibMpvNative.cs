@@ -81,10 +81,43 @@ internal static unsafe partial class LibMpvNative
         NativeLibrary.SetDllImportResolver(typeof(LibMpvNative).Assembly, ResolveLibrary);
     }
 
+    private static int _vulkanChecked;
+
+    private static void EnsureVulkanLoaderAvailable()
+    {
+        if (Interlocked.Exchange(ref _vulkanChecked, 1) != 0)
+            return;
+
+        // 1. Prefer the OS/GPU-driver Vulkan Loader (C:\Windows\System32\vulkan-1.dll) so modern drivers stay untouched.
+        if (NativeLibrary.TryLoad("vulkan-1.dll", out _))
+            return;
+
+        // 2. On PCs without Vulkan drivers (VMs, RDP, old Intel GPUs), preload our bundled Apache-2.0 fallback vulkan-1.dll
+        // so libmpv-2.dll's static import resolves cleanly and playback works via D3D11/OpenGL.
+        var fallback = FfmpegLocator.LocateFallbackVulkanLoader();
+        if (!string.IsNullOrWhiteSpace(fallback) && File.Exists(fallback))
+        {
+            if (NativeLibrary.TryLoad(fallback, out _))
+            {
+                AppLogger.Info("LibMpv", $"System vulkan-1.dll not found; preloaded fallback Vulkan loader from '{fallback}'.");
+            }
+            else
+            {
+                AppLogger.Warn("LibMpv", $"Failed to load fallback vulkan-1.dll from '{fallback}'.");
+            }
+        }
+        else
+        {
+            AppLogger.Warn("LibMpv", "System vulkan-1.dll not found and no fallback vulkan-1.dll is available; libmpv-2.dll may fail to load.");
+        }
+    }
+
     private static nint ResolveLibrary(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
     {
         if (!string.Equals(libraryName, LibraryName, StringComparison.OrdinalIgnoreCase))
             return nint.Zero;
+
+        EnsureVulkanLoaderAvailable();
 
         var located = FfmpegLocator.Locate().LibMpvPath;
         if (!string.IsNullOrWhiteSpace(located) && File.Exists(located))

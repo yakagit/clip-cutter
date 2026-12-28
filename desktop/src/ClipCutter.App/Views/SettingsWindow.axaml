@@ -92,12 +92,21 @@
                 <TextBlock Text="{Binding CurrentVersionDisplay}" FontSize="12" Foreground="#B8C0D6" />
                 <CheckBox IsChecked="{Binding CheckForUpdatesOnStartup}"
                           Content="Автоматически проверять обновления при запуске (не чаще 1 раза в сутки)" FontSize="12.5" />
+                <CheckBox IsChecked="{Binding IncludePrereleaseUpdates}"
+                          Content="Проверять предрелизы (RC / beta — для RC-сборок включено автоматически)" FontSize="12.5" />
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <Button Classes="pill" Command="{Binding CheckUpdatesNowCommand}"
                           IsEnabled="{Binding !IsCheckingUpdates}" Content="↻ Проверить сейчас" />
-                  <Button Classes="accent" Padding="10,5" Command="{Binding OpenFoundUpdateUrlCommand}"
+                  <Button Classes="accent" Padding="12,5" Command="{Binding InstallFoundUpdateCommand}"
+                          IsVisible="{Binding CanInstallFoundUpdate}"
+                          IsEnabled="{Binding !IsDownloadingUpdate}" Content="⬇ Скачать и обновить" />
+                  <Button Classes="pill" Padding="10,5" Command="{Binding CancelFoundUpdateDownloadCommand}"
+                          IsVisible="{Binding IsDownloadingUpdate}" Content="Отмена" />
+                  <Button Classes="pill" Padding="10,5" Command="{Binding OpenFoundUpdateUrlCommand}"
                           IsVisible="{Binding HasFoundUpdateUrl}" Content="Открыть релиз" />
                 </StackPanel>
+                <ProgressBar Minimum="0" Maximum="100" Value="{Binding UpdateDownloadPercent}" Height="8"
+                             IsVisible="{Binding IsDownloadingUpdate}" />
                 <TextBlock Text="{Binding UpdateCheckStatusText}" FontSize="11.5" Foreground="#9AA4BF" TextWrapping="Wrap" />
               </StackPanel>
             </Border>
@@ -154,9 +163,11 @@
 
                 <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,6,0,0">
                   <Button Classes="accent" Padding="10,6" Command="{Binding InstallFfmpegCommand}"
-                          IsEnabled="{Binding !IsInstallingFfmpeg}" Content="⬇ Скачать и установить FFmpeg" />
+                          IsEnabled="{Binding !IsInstallingFfmpeg}" Content="⬇ Скачать FFmpeg" />
+                  <Button Classes="pill" Padding="10,6" Command="{Binding InstallLibMpvCommand}"
+                          IsEnabled="{Binding !IsInstallingFfmpeg}" Content="⬇ Скачать libmpv" />
                   <Button Classes="pill" Padding="10,6" Command="{Binding CancelFfmpegInstallCommand}"
-                          IsVisible="{Binding IsInstallingFfmpeg}" Content="Отмена загрузки" />
+                          IsVisible="{Binding IsInstallingFfmpeg}" Content="Отмена" />
                   <Button Classes="pill" Command="{Binding ClearCustomToolPathsCommand}"
                           IsEnabled="{Binding !IsInstallingFfmpeg}" Content="Сбросить на автопоиск" />
                   <Button Classes="pill" Click="OnOpenLogsClick" Content="📁 Папка логов" />

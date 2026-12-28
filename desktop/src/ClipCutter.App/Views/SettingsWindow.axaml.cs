@@ -14,6 +14,7 @@ public partial class SettingsWindow : Window
 
     public AppSettings? ResultSettings { get; private set; }
     public bool LaunchWizardRequested { get; private set; }
+    public bool AppShutdownRequested { get; private set; }
 
     public SettingsWindow()
         : this(AppSettings.CreateDefaults())
@@ -23,7 +24,13 @@ public partial class SettingsWindow : Window
     public SettingsWindow(AppSettings currentSettings, int initialTabIndex = 0)
     {
         InitializeComponent();
-        DataContext = new SettingsViewModel(currentSettings, isWizard: false);
+        var vm = new SettingsViewModel(currentSettings, isWizard: false);
+        vm.AppShutdownRequested += () =>
+        {
+            AppShutdownRequested = true;
+            Close();
+        };
+        DataContext = vm;
         if (initialTabIndex is >= 0 and <= 2)
             SettingsTabs.SelectedIndex = initialTabIndex;
         Opened += (_, _) => RunSafeAsync(() => Vm.RunDiagnosticsAsync(), "Диагностика инструментов");
