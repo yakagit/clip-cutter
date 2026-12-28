@@ -20,11 +20,14 @@ public partial class SettingsWindow : Window
     {
     }
 
-    public SettingsWindow(AppSettings currentSettings)
+    public SettingsWindow(AppSettings currentSettings, int initialTabIndex = 0)
     {
         InitializeComponent();
         DataContext = new SettingsViewModel(currentSettings, isWizard: false);
+        if (initialTabIndex is >= 0 and <= 2)
+            SettingsTabs.SelectedIndex = initialTabIndex;
         Opened += (_, _) => RunSafeAsync(() => Vm.RunDiagnosticsAsync(), "Диагностика инструментов");
+        Closed += (_, _) => Vm.CancelPendingOperations();
     }
 
     private void RunSafeAsync(Func<Task> action, string context)

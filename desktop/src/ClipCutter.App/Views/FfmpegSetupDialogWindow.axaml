@@ -1,0 +1,48 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="ClipCutter.Views.FfmpegSetupDialogWindow"
+        Title="Установка FFmpeg — Clip Cutter"
+        Width="560" Height="370"
+        MinWidth="500" MinHeight="330"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        Background="#12141A">
+  <Grid RowDefinitions="Auto,*,Auto" Margin="20" RowSpacing="14">
+    <!-- Friendly explanation banner -->
+    <Border Grid.Row="0" Classes="card" Padding="14" BorderBrush="#6E5626" Background="#241E14">
+      <StackPanel Spacing="6">
+        <TextBlock x:Name="TitleBlock"
+                   Text="Требуется компонент FFmpeg"
+                   FontSize="16" FontWeight="SemiBold" Foreground="#F6C86E" />
+        <TextBlock x:Name="DescriptionBlock"
+                   Text="Для открытия, нарезки и экспорта видео требуются компоненты FFmpeg и FFprobe. Возможно, они были удалены антивирусом или из архива был извлечён только ClipCutter.exe."
+                   FontSize="12.5" Foreground="#E7EAF3" TextWrapping="Wrap" />
+      </StackPanel>
+    </Border>
+
+    <!-- Progress & info area -->
+    <Border Grid.Row="1" Classes="panel" Padding="14">
+      <StackPanel Spacing="10" VerticalAlignment="Center">
+        <TextBlock Text="Clip Cutter может скачать официальную проверенную сборку FFmpeg (SHA-256, ~114 МБ) и настроить всё автоматически — без терминала, без прав администратора и без перезапуска."
+                   FontSize="12.5" Foreground="#B8C0D6" TextWrapping="Wrap" />
+
+        <StackPanel x:Name="ProgressPanel" Spacing="6" IsVisible="False" Margin="0,4,0,0">
+          <ProgressBar x:Name="InstallProgressBar" Minimum="0" Maximum="100" Value="0" Height="10" />
+          <TextBlock x:Name="StatusBlock" FontSize="12" Foreground="#C4BAFF" TextWrapping="Wrap" />
+        </StackPanel>
+
+        <TextBlock x:Name="ErrorBlock" FontSize="12" Foreground="#FF9AA6" TextWrapping="Wrap" IsVisible="False" />
+      </StackPanel>
+    </Border>
+
+    <!-- Actions -->
+    <Grid Grid.Row="2" ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
+      <Button Grid.Column="0" x:Name="InstallButton" Classes="accent" Padding="16,9"
+              Click="OnInstallClick" Content="⬇ Скачать и установить FFmpeg" />
+      <Button Grid.Column="1" x:Name="BrowseButton" Classes="pill" Padding="12,9"
+              Click="OnBrowseClick" Content="📂 Указать ffmpeg.exe..." />
+      <Button Grid.Column="3" x:Name="CloseButton" Classes="pill" Padding="16,9"
+              Click="OnCloseClick" Content="Позже" />
+    </Grid>
+  </Grid>
+</Window>

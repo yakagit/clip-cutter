@@ -116,10 +116,16 @@
             <StackPanel Spacing="6">
               <TextBlock Text="FFmpeg / FFprobe" FontSize="12.5" FontWeight="SemiBold" />
               <TextBlock Text="{Binding FfmpegStatusText}" FontSize="12" Foreground="#DCE1EE" TextWrapping="Wrap" />
+              <ProgressBar Minimum="0" Maximum="100" Value="{Binding FfmpegInstallPercent}" Height="8"
+                           IsVisible="{Binding IsInstallingFfmpeg}" Margin="0,2,0,0" />
               <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
-                <Button Classes="accent" Padding="10,6" Command="{Binding InstallFfmpegViaWingetCommand}"
-                        IsEnabled="{Binding !IsInstallingFfmpeg}" Content="⬇ Установить FFmpeg (WinGet)" />
-                <Button Classes="pill" Click="OnBrowseFfmpegClick" Content="Указать ffmpeg.exe..." />
+                <Button Classes="accent" Padding="10,6" Command="{Binding InstallFfmpegCommand}"
+                        IsVisible="{Binding !FfmpegOk}"
+                        IsEnabled="{Binding !IsInstallingFfmpeg}" Content="⬇ Скачать и установить FFmpeg" />
+                <Button Classes="pill" Padding="10,6" Command="{Binding CancelFfmpegInstallCommand}"
+                        IsVisible="{Binding IsInstallingFfmpeg}" Content="Отмена загрузки" />
+                <Button Classes="pill" Click="OnBrowseFfmpegClick"
+                        IsEnabled="{Binding !IsInstallingFfmpeg}" Content="Указать ffmpeg.exe..." />
               </StackPanel>
             </StackPanel>
           </Border>
@@ -154,7 +160,7 @@
       <Button Grid.Column="3" Classes="accent" Padding="18,8" Command="{Binding NextStepCommand}"
               IsVisible="{Binding CanGoNext}" Content="Далее →" />
       <Button Grid.Column="3" Classes="accent" Padding="18,8" Click="OnFinishClick"
-              IsVisible="{Binding IsStep2}" Content="✓ Начать работу" />
+              IsVisible="{Binding IsStep2}" IsEnabled="{Binding !IsInstallingFfmpeg}" Content="✓ Начать работу" />
     </Grid>
   </Grid>
 </Window>

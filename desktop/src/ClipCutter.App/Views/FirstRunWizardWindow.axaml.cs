@@ -22,6 +22,7 @@ public partial class FirstRunWizardWindow : Window
     {
         InitializeComponent();
         DataContext = new SettingsViewModel(currentSettings, isWizard: true);
+        Closed += (_, _) => Vm.CancelPendingOperations();
     }
 
     private void RunSafeAsync(Func<Task> action, string context)

@@ -79,14 +79,26 @@ public sealed partial class SettingsViewModel : ObservableObject
     partial void OnCustomLibMpvPathChanged(string value) => OnPropertyChanged(nameof(IsLibMpvPathChanged));
 
     // Live diagnostics state
+    private CancellationTokenSource? _installCts;
     [ObservableProperty] private bool _isCheckingTools;
     [ObservableProperty] private bool _isInstallingFfmpeg;
+    [ObservableProperty] private double _ffmpegInstallPercent;
     [ObservableProperty] private bool _ffmpegOk;
     [ObservableProperty] private bool _libMpvOk;
     [ObservableProperty] private string _ffmpegStatusText = "Проверка...";
     [ObservableProperty] private string _libMpvStatusText = "Проверка...";
     [ObservableProperty] private string _gpuStatusText = "Проверка...";
     [ObservableProperty] private string _setupStatusMessage = "";
+    [ObservableProperty] private string? _customPathWarning;
+    public bool HasCustomPathWarning => !string.IsNullOrWhiteSpace(CustomPathWarning);
+    partial void OnCustomPathWarningChanged(string? value) => OnPropertyChanged(nameof(HasCustomPathWarning));
+
+    public void CancelPendingOperations()
+    {
+        _installCts?.Cancel();
+        _installCts?.Dispose();
+        _installCts = null;
+    }
 
     // Wizard step state (0, 1, 2)
     [ObservableProperty] private int _wizardStep;
@@ -190,12 +202,14 @@ public sealed partial class SettingsViewModel : ObservableObject
 
             Dispatcher.UIThread.Post(() =>
             {
-                FfmpegOk = diag.Paths.HasFfmpeg && diag.Paths.HasFfprobe;
+                FfmpegOk = diag.Paths.HasFfmpegPair;
                 LibMpvOk = diag.Paths.HasLibMpv;
+                CustomPathWarning = diag.CustomPathWarning;
 
+                var srcSuffix = string.IsNullOrWhiteSpace(diag.FfmpegSourceLabel) ? "" : $" ({diag.FfmpegSourceLabel})";
                 FfmpegStatusText = FfmpegOk
-                    ? $"✓ Найден: {diag.FfmpegVersion ?? diag.Paths.FfmpegPath}"
-                    : "⚠ Не найден — установите через WinGet или укажите путь к ffmpeg.exe";
+                    ? $"✓ Найден{srcSuffix}: {diag.FfmpegVersion ?? diag.Paths.FfmpegPath}"
+                    : "⚠ Не найден — нажмите «Скачать и установить FFmpeg» или укажите путь к ffmpeg.exe";
 
                 LibMpvStatusText = LibMpvOk
                     ? $"✓ Найден: {diag.Paths.LibMpvPath} ({(diag.LibMpvSizeBytes ?? 0) / (1024.0 * 1024.0):0.#} МБ)"
@@ -224,23 +238,48 @@ public sealed partial class SettingsViewModel : ObservableObject
     }
 
     [RelayCommand]
-    public async Task InstallFfmpegViaWingetAsync()
+    public async Task InstallFfmpegAsync()
     {
         if (IsInstallingFfmpeg) return;
+        _installCts?.Cancel();
+        _installCts?.Dispose();
+        _installCts = new CancellationTokenSource();
+        var ct = _installCts.Token;
+
         IsInstallingFfmpeg = true;
-        SetupStatusMessage = "Установка Gyan.FFmpeg через WinGet (в фоновом режиме)...";
+        FfmpegInstallPercent = 0;
+        SetupStatusMessage = "Загрузка официальной сборки FFmpeg (SHA-256)...";
 
         try
         {
-            var (ok, msg) = await FfmpegLocator.InstallFfmpegViaWingetAsync();
-            Dispatcher.UIThread.Post(() => SetupStatusMessage = msg);
-            if (ok)
+            var progress = new Progress<FfmpegInstallProgress>(p => Dispatcher.UIThread.Post(() =>
+            {
+                FfmpegInstallPercent = p.Percent;
+                SetupStatusMessage = p.Message;
+            }));
+
+            var res = await FfmpegLocator.InstallFfmpegAsync(progress, ct);
+            Dispatcher.UIThread.Post(() => SetupStatusMessage = res.Message);
+            if (res.Success)
+            {
+                // Clear stale broken custom paths if the user had invalid overrides
+                if (!string.IsNullOrWhiteSpace(CustomFfmpegPath) && !File.Exists(CustomFfmpegPath.Trim()))
+                    CustomFfmpegPath = string.Empty;
+                if (!string.IsNullOrWhiteSpace(CustomFfprobePath) && !File.Exists(CustomFfprobePath.Trim()))
+                    CustomFfprobePath = string.Empty;
                 await RunDiagnosticsAsync();
+            }
         }
         finally
         {
             Dispatcher.UIThread.Post(() => IsInstallingFfmpeg = false);
         }
+    }
+
+    [RelayCommand]
+    private void CancelFfmpegInstall()
+    {
+        _installCts?.Cancel();
     }
 
     [RelayCommand]

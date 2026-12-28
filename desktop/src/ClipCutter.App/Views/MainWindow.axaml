@@ -69,24 +69,59 @@
       </Grid>
     </Border>
 
-    <!-- ==================== ROW 1: NON-BLOCKING UPDATE BANNER ==================== -->
-    <Border Grid.Row="1" Background="#1E2542" BorderBrush="#4C5FA8" BorderThickness="0,0,0,1" Padding="14,7"
-            IsVisible="{Binding IsUpdateBannerVisible}">
-      <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
-        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
-                    ToolTip.Tip="{Binding UpdateReleaseNotesTooltip}">
-          <TextBlock Text="⬆" FontSize="13" Foreground="#8FA8FF" VerticalAlignment="Center" />
-          <TextBlock Text="{Binding UpdateBannerText}" FontSize="12.5" FontWeight="SemiBold" Foreground="#ECF0FF"
-                     VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-        </StackPanel>
-        <Button Grid.Column="1" Classes="accent" Padding="10,4" Command="{Binding OpenUpdateReleaseCommand}"
-                Content="Открыть релиз" />
-        <Button Grid.Column="2" Classes="pill" Padding="10,4" Command="{Binding DismissUpdateBannerCommand}"
-                Content="Позже" />
-        <Button Grid.Column="3" Classes="pill" Padding="10,4" Command="{Binding SkipUpdateVersionCommand}"
-                Content="Пропустить эту версию" />
-      </Grid>
-    </Border>
+    <!-- ==================== ROW 1: NON-BLOCKING BANNERS ==================== -->
+    <StackPanel Grid.Row="1">
+      <!-- Update Notification Banner -->
+      <Border Background="#1E2542" BorderBrush="#4C5FA8" BorderThickness="0,0,0,1" Padding="14,7"
+              IsVisible="{Binding IsUpdateBannerVisible}">
+        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
+                      ToolTip.Tip="{Binding UpdateReleaseNotesTooltip}">
+            <TextBlock Text="⬆" FontSize="13" Foreground="#8FA8FF" VerticalAlignment="Center" />
+            <TextBlock Text="{Binding UpdateBannerText}" FontSize="12.5" FontWeight="SemiBold" Foreground="#ECF0FF"
+                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+          </StackPanel>
+          <Button Grid.Column="1" Classes="accent" Padding="10,4" Command="{Binding OpenUpdateReleaseCommand}"
+                  Content="Открыть релиз" />
+          <Button Grid.Column="2" Classes="pill" Padding="10,4" Command="{Binding DismissUpdateBannerCommand}"
+                  Content="Позже" />
+          <Button Grid.Column="3" Classes="pill" Padding="10,4" Command="{Binding SkipUpdateVersionCommand}"
+                  Content="Пропустить эту версию" />
+        </Grid>
+      </Border>
+
+      <!-- FFmpeg Missing Recovery Banner -->
+      <Border Background="#2D2313" BorderBrush="#A87B2E" BorderThickness="0,0,0,1" Padding="14,7"
+              IsVisible="{Binding IsFfmpegMissingBannerVisible}">
+        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBlock Text="⚠" FontSize="13" Foreground="#F6C86E" VerticalAlignment="Center" />
+            <TextBlock Text="Компоненты FFmpeg / FFprobe не найдены — открытие и экспорт видео временно недоступны."
+                       FontSize="12.5" FontWeight="SemiBold" Foreground="#FFF2D6"
+                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+          </StackPanel>
+          <Button Grid.Column="1" Classes="accent" Padding="12,4" Click="OnInstallFfmpegBannerClick"
+                  Content="⬇ Установить в 1 клик" />
+          <Button Grid.Column="2" Classes="pill" Padding="10,4" Click="OnOpenToolsSettingsClick"
+                  Content="⚙ Настройки" />
+        </Grid>
+      </Border>
+
+      <!-- libmpv Missing Warning Banner -->
+      <Border Background="#2D2313" BorderBrush="#A87B2E" BorderThickness="0,0,0,1" Padding="14,7"
+              IsVisible="{Binding IsLibMpvMissingBannerVisible}">
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBlock Text="⚠" FontSize="13" Foreground="#F6C86E" VerticalAlignment="Center" />
+            <TextBlock Text="Библиотека предпросмотра libmpv-2.dll не найдена. Не переносите ClipCutter.exe отдельно от остальных файлов папки программы или укажите путь в Настройках."
+                       FontSize="12" FontWeight="SemiBold" Foreground="#FFF2D6"
+                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+          </StackPanel>
+          <Button Grid.Column="1" Classes="pill" Padding="10,4" Click="OnOpenToolsSettingsClick"
+                  Content="⚙ Настройки" />
+        </Grid>
+      </Border>
+    </StackPanel>
 
     <!-- ==================== ROW 2: MAIN WORKSPACE ==================== -->
     <Grid Grid.Row="2" ColumnDefinitions="Auto,*,360" Margin="10,10,10,6">

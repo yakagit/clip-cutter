@@ -21,6 +21,7 @@ clip-cutter/
 │   ├── installer/
 │   │   └── ClipCutter.iss               # Скрипт установщика Inno Setup (per-user, без прав админа)
 │   ├── scripts/
+│   │   ├── download-ffmpeg.ps1          # Автозагрузка проверенных ffmpeg.exe и ffprobe.exe (9.1)
 │   │   ├── download-libmpv.ps1          # Автозагрузка универсальной libmpv-2.dll (x86_64)
 │   │   └── install-shortcuts.ps1        # Ярлыки и контекстное меню Проводника (HKCU)
 │   └── src/
@@ -42,7 +43,7 @@ clip-cutter/
 ### `ClipCutter.Core`
 Чистая библиотека без зависимостей от UI (`net10.0`):
 - **`HardwareCapabilitiesService`** — запрашивает доступные кодеры FFmpeg и выполняет быстрый 1-кадровый smoke-test для аппаратных энкодеров (`NVENC`, `AMF`, `QSV`, `CUDA pipeline`) с кэшированием результата и безопасным fallback на CPU.
-- **`FfmpegLocator`** — поиск `ffmpeg.exe`, `ffprobe.exe` и `libmpv-2.dll` (ручные настройки → папка приложения → `PATH` → WinGet / системные пути), диагностика (`DiagnoseAsync`) и скрытая установка FFmpeg через WinGet.
+- **`FfmpegLocator` + `FfmpegInstallerService`** — поиск `ffmpeg.exe`, `ffprobe.exe` и `libmpv-2.dll` (ручные настройки → папка приложения → `%LocalAppData%\ClipCutter\bin` → `PATH` / реестр Windows → WinGet / системные пути), диагностика (`DiagnoseAsync`) и прямая автозагрузка проверенных бинарников FFmpeg с проверкой SHA-256 и прогресс-баром без WinGet.
 - **`FfprobeService`** — извлечение метаданных видео и аудио, включая 10-bit, HDR (`smpte2084` / `arib-std-b67` / `bt2020`), поворот кадра (`Rotation`) и VFR.
 - **`FormatCompatibility`** — матрица совместимости контейнеров (`MP4`, `MKV`, `WebM`, `MOV`, `GIF`), видео- и аудиокодеков, автоподбор расширений и чётных размеров кадра.
 - **`ExportArgumentBuilder` + `VideoExporter`** — детерминированный построитель команд FFmpeg (Stream Copy, Hybrid Copy, CUDA Full, CPU Decode + HW Encode, CPU Software, 2-pass GIF Palette) и раннер с каскадным fallback, проверкой свободного места на диске, прогрессом (`-progress pipe:1`) и отменой (`CancellationToken`).

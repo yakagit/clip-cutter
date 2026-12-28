@@ -34,7 +34,9 @@ Binary distributions of Clip Cutter (Windows Installer and Portable ZIP) include
 - **Source Code Availability:** Complete build scripts, configuration, and upstream source references for the bundled `libmpv-2.dll` are published at `https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210`. Clip Cutter dynamically loads `libmpv-2.dll` at runtime via its C API. Users may replace `libmpv-2.dll` with their own compatible build via **Settings → Tools & GPU → libmpv-2.dll** or in the application directory.
 - **Note for Binary Distributors:** Standard `shinchiro/mpv-winbuild-cmake` builds include GPL-licensed components (e.g., FFmpeg GPL codecs/filters). When redistributing compiled Clip Cutter packages containing a GPL build of `libmpv-2.dll`, ensure compliance with the applicable GPL obligations (including providing corresponding source code and license texts) or substitute an LGPL-only build of `libmpv-2.dll`.
 
-## 6. FFmpeg and FFprobe (External Dependency — Not Bundled)
+## 6. FFmpeg and FFprobe (`ffmpeg.exe`, `ffprobe.exe`)
 - **Project:** [FFmpeg](https://ffmpeg.org/)
-- **License:** LGPLv2.1+ / GPLv2+ (see [FFmpeg Legal](https://ffmpeg.org/legal.html))
-- **Distribution:** Clip Cutter does **not** bundle `ffmpeg.exe` or `ffprobe.exe`. Users install FFmpeg separately (for example via WinGet `Gyan.FFmpeg`) and Clip Cutter invokes the user's local binaries as separate processes.
+- **Windows Build Source:** [GyanD/codexffmpeg](https://github.com/GyanD/codexffmpeg)
+- **Pinned Release Tag:** `9.1` (`ffmpeg-9.1-essentials_build.7z` / `ffmpeg-9.1-essentials_build.zip`)
+- **License:** GPLv3+ / LGPLv2.1+ depending on build configuration and linked libraries (see [FFmpeg Legal](https://ffmpeg.org/legal.html)).
+- **Source Code Availability:** Official build information and upstream source references for the bundled `ffmpeg.exe` and `ffprobe.exe` are published at `https://github.com/GyanD/codexffmpeg/releases/tag/9.1` and `https://ffmpeg.org/download.html`. Clip Cutter invokes `ffmpeg.exe` and `ffprobe.exe` strictly as separate external command-line processes. Users may replace `ffmpeg.exe` and `ffprobe.exe` with their own compatible builds via **Settings → Tools & GPU** or in the application directory.

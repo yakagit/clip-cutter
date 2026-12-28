@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     {
         if (Vm is null) return;
         Vm.ErrorDialogRequested += ShowError;
+        Vm.FfmpegRecoveryRequested += HandleFfmpegRecoveryAsync;
         RunSafeAsync(async () =>
         {
             if (Vm.NeedsFirstRunWizard)
@@ -48,6 +49,41 @@ public partial class MainWindow : Window
         }, "Инициализация приложения");
     }
 
+    private async Task<bool> HandleFfmpegRecoveryAsync(FfmpegMissingException? missingEx)
+    {
+        if (Vm is null) return false;
+        var dlg = new FfmpegSetupDialogWindow(missingEx);
+        var result = await dlg.ShowDialog<FfmpegSetupResult?>(this);
+        if (result?.IsReady != true)
+            return false;
+
+        if (!string.IsNullOrWhiteSpace(result.CustomFfmpegPath) || !string.IsNullOrWhiteSpace(result.CustomFfprobePath))
+        {
+            var updated = Vm.CurrentSettings.Clone();
+            updated.CustomFfmpegPath = result.CustomFfmpegPath;
+            updated.CustomFfprobePath = result.CustomFfprobePath;
+            Vm.ApplySettings(updated, persist: true);
+        }
+        else
+        {
+            FfmpegLocator.Locate(forceRefresh: true);
+            Vm.RefreshToolStatusSummary();
+            await Vm.DetectHardwareAsync(forceRefresh: true);
+        }
+
+        Vm.StatusMessage = "FFmpeg готов к работе.";
+        return FfmpegLocator.Locate(forceRefresh: true).HasFfmpegPair;
+    }
+
+    private void OnInstallFfmpegBannerClick(object? sender, RoutedEventArgs e) =>
+        RunSafeAsync(async () =>
+        {
+            await HandleFfmpegRecoveryAsync(null);
+        }, "Установка FFmpeg");
+
+    private void OnOpenToolsSettingsClick(object? sender, RoutedEventArgs e) =>
+        RunSafeAsync(() => OpenSettingsDialogAsync(initialTabIndex: 2), "Настройки инструментов");
+
     private async Task OpenFirstRunWizardAsync()
     {
         if (Vm is null) return;
@@ -58,26 +94,33 @@ public partial class MainWindow : Window
     }
 
     private void OnOpenSettingsClick(object? sender, RoutedEventArgs e) =>
-        RunSafeAsync(async () =>
+        RunSafeAsync(() => OpenSettingsDialogAsync(initialTabIndex: 0), "Настройки приложения");
+
+    private async Task OpenSettingsDialogAsync(int initialTabIndex)
+    {
+        if (Vm is null) return;
+        var dlg = new SettingsWindow(Vm.CurrentSettings, initialTabIndex);
+        var updated = await dlg.ShowDialog<AppSettings?>(this);
+        if (updated is not null)
         {
-            if (Vm is null) return;
-            var dlg = new SettingsWindow(Vm.CurrentSettings);
-            var updated = await dlg.ShowDialog<AppSettings?>(this);
-            if (updated is not null)
-            {
-                Vm.ApplySettings(updated, persist: true);
-                Vm.StatusMessage = "Настройки сохранены.";
-            }
-            else if (dlg.LaunchWizardRequested)
-            {
-                await OpenFirstRunWizardAsync();
-            }
-        }, "Настройки приложения");
+            Vm.ApplySettings(updated, persist: true);
+            Vm.StatusMessage = "Настройки сохранены.";
+        }
+        else if (dlg.LaunchWizardRequested)
+        {
+            await OpenFirstRunWizardAsync();
+        }
+    }
 
     private void OnOpenComposeClick(object? sender, RoutedEventArgs e) =>
         RunSafeAsync(async () =>
         {
             if (Vm is null) return;
+            if (!FfmpegLocator.Locate().HasFfmpegPair)
+            {
+                var recovered = await HandleFfmpegRecoveryAsync(null);
+                if (!recovered) return;
+            }
             Vm.Player.Pause();
             var dlg = new ComposeWindow(
                 outputDirectory: Vm.OutputDirectory,
@@ -112,7 +155,10 @@ public partial class MainWindow : Window
         _updateCheckCts?.Dispose();
         _updateCheckCts = null;
         if (Vm is not null)
+        {
             Vm.ErrorDialogRequested -= ShowError;
+            Vm.FfmpegRecoveryRequested -= HandleFfmpegRecoveryAsync;
+        }
         base.OnClosed(e);
     }
 
@@ -165,12 +211,15 @@ public partial class MainWindow : Window
         var items = e.DataTransfer.TryGetFiles();
         if (items is null) return;
 
-        var videoPaths = items
+        var allPaths = items
             .Select(f => f.TryGetLocalPath())
-            .Where(p => !string.IsNullOrWhiteSpace(p) &&
-                        File.Exists(p) &&
-                        RecentClipsService.SupportedExtensions.Contains(Path.GetExtension(p)))
+            .Where(p => !string.IsNullOrWhiteSpace(p))
             .Cast<string>()
+            .ToList();
+
+        var videoPaths = allPaths
+            .Where(p => File.Exists(p) &&
+                        RecentClipsService.SupportedExtensions.Contains(Path.GetExtension(p)))
             .ToList();
 
         if (videoPaths.Count == 1)
@@ -184,6 +233,19 @@ public partial class MainWindow : Window
                 await Vm.LoadVideoAsync(videoPaths[0]);
                 await Vm.EnqueueBatchFilesAsync(videoPaths);
             }, "Добавление перетащенных файлов");
+        }
+        else
+        {
+            var droppedFolders = allPaths.Where(Directory.Exists).ToList();
+            if (droppedFolders.Count > 0)
+            {
+                foreach (var folder in droppedFolders)
+                    Vm.AddQuickWatchedFolder(folder);
+            }
+            else if (allPaths.Count > 0)
+            {
+                Vm.StatusMessage = "Неподдерживаемый формат файла. Перетащите видео (.mp4, .mkv, .mov, .avi, .webm, .ts) или папку с видео.";
+            }
         }
     }
 

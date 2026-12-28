@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
@@ -13,8 +14,11 @@ public sealed class FfprobeService
         if (!File.Exists(absPath))
             throw new FileNotFoundException($"Видеофайл не найден: {absPath}", absPath);
 
-        var (_, ffprobe) = FfmpegLocator.RequireFfmpeg();
         var fileInfo = new FileInfo(absPath);
+        if (fileInfo.Length == 0)
+            throw new InvalidOperationException("Файл пустой (0 байт). Возможно, запись видео ещё не завершена или файл повреждён.");
+
+        var (_, ffprobe) = FfmpegLocator.RequireFfmpeg();
 
         var psi = new ProcessStartInfo
         {
@@ -32,20 +36,71 @@ public sealed class FfprobeService
         psi.ArgumentList.Add("json");
         psi.ArgumentList.Add(absPath);
 
-        using var proc = Process.Start(psi)
-            ?? throw new InvalidOperationException("Не удалось запустить ffprobe.");
+        Process proc;
+        try
+        {
+            proc = Process.Start(psi)
+                ?? throw new InvalidOperationException("Не удалось запустить ffprobe.");
+        }
+        catch (Win32Exception ex)
+        {
+            FfmpegLocator.InvalidateCache();
+            AppLogger.Error("FfprobeService", $"Failed to start ffprobe '{ffprobe}' (Win32={ex.NativeErrorCode}).", ex);
+            throw new FfmpegMissingException(
+                $"Не удалось запустить ffprobe.exe ({ex.Message}). Возможно, файл удалён, повреждён или заблокирован антивирусом.",
+                missingFfmpeg: false,
+                missingFfprobe: true,
+                blockedBySystemOrAntivirus: true,
+                innerException: ex);
+        }
 
-        var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
-        var stderrTask = proc.StandardError.ReadToEndAsync(ct);
+        using (proc)
+        {
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
+            var stderrTask = proc.StandardError.ReadToEndAsync(ct);
 
-        await proc.WaitForExitAsync(ct).ConfigureAwait(false);
-        var stdout = await stdoutTask.ConfigureAwait(false);
-        var stderr = await stderrTask.ConfigureAwait(false);
+            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+            var stdout = await stdoutTask.ConfigureAwait(false);
+            var stderr = await stderrTask.ConfigureAwait(false);
 
-        if (proc.ExitCode != 0)
-            throw new InvalidOperationException($"ffprobe завершился с ошибкой ({proc.ExitCode}): {stderr.Trim()}");
+            if (proc.ExitCode != 0)
+                throw new InvalidOperationException(FormatFriendlyProbeError(proc.ExitCode, stderr, absPath));
 
-        return ParseProbeJson(stdout, absPath, fileInfo.Length);
+            return ParseProbeJson(stdout, absPath, fileInfo.Length);
+        }
+    }
+
+    public static string FormatFriendlyProbeError(int exitCode, string? stderr, string filePath)
+    {
+        var raw = (stderr ?? string.Empty).Trim();
+        var fileName = Path.GetFileName(filePath);
+
+        if (raw.Contains("moov atom not found", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"Файл «{fileName}» не завершён или повреждён (отсутствует заголовок moov). " +
+                   "Если запись видео ещё идёт — остановите её и попробуйте открыть файл снова.";
+        }
+
+        if (raw.Contains("Permission denied", StringComparison.OrdinalIgnoreCase) ||
+            raw.Contains("Device or resource busy", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"Нет доступа к файлу «{fileName}». Возможно, он сейчас записывается или заблокирован другой программой.";
+        }
+
+        if (raw.Contains("Invalid data found when processing input", StringComparison.OrdinalIgnoreCase) ||
+            raw.Contains("could not find codec parameters", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"Не удалось распознать видеофайл «{fileName}». Возможно, файл повреждён, не дописан или имеет неподдерживаемый формат.";
+        }
+
+        if (raw.Contains("No such file or directory", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"Файл «{fileName}» не найден — возможно, он был перемещён или удалён.";
+        }
+
+        return string.IsNullOrWhiteSpace(raw)
+            ? $"Не удалось прочитать видеофайл «{fileName}» (ffprobe вернул код {exitCode})."
+            : $"Не удалось прочитать видеофайл «{fileName}» (код {exitCode}): {raw}";
     }
 
     public sealed record VideoPacketTimingReport(

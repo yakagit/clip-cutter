@@ -235,8 +235,25 @@ public sealed partial class VideoExporter
         foreach (var a in args)
             psi.ArgumentList.Add(a);
 
-        using var proc = Process.Start(psi)
-            ?? throw new InvalidOperationException("Не удалось запустить ffmpeg.exe.");
+        Process proc;
+        try
+        {
+            proc = Process.Start(psi)
+                ?? throw new InvalidOperationException("Не удалось запустить ffmpeg.exe.");
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            FfmpegLocator.InvalidateCache();
+            AppLogger.Error("VideoExporter", $"Failed to start ffmpeg '{ffmpeg}' (Win32={ex.NativeErrorCode}).", ex);
+            throw new FfmpegMissingException(
+                $"Не удалось запустить ffmpeg.exe ({ex.Message}). Возможно, файл удалён, повреждён или заблокирован антивирусом.",
+                missingFfmpeg: true,
+                missingFfprobe: false,
+                blockedBySystemOrAntivirus: true,
+                innerException: ex);
+        }
+
+        using var procGuard = proc;
 
         using var reg = ct.Register(() =>
         {

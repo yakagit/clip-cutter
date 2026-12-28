@@ -5,6 +5,24 @@ All notable changes to **Clip Cutter** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-rc.2] - 2026-12-28
+
+### Added
+- **Bundled FFmpeg & FFprobe 9.1 Out-of-the-Box:**
+  - Both the Windows Installer and Portable ZIP now include SHA-256 verified `ffmpeg.exe` and `ffprobe.exe` (FFmpeg 9.1 essentials) right alongside `ClipCutter.exe` — zero console commands or external setup required.
+  - Added `desktop/scripts/download-ffmpeg.ps1` with pinned SHA-256 verification for archive and extracted binaries.
+- **One-Click Auto-Recovery & Edge-Case Protection (`FfmpegInstallerService` + `FfmpegSetupDialogWindow`):**
+  - If `ffmpeg.exe` / `ffprobe.exe` are ever missing, quarantined by antivirus, or a user extracts only `ClipCutter.exe`, Clip Cutter now shows a friendly one-click recovery dialog (with live download progress, SHA-256 verification, and cancellation) instead of a raw `FileNotFoundException` stack trace, and automatically retries opening the selected video immediately after installation.
+  - Added non-blocking warning banners in `MainWindow` when `FFmpeg` or `libmpv-2.dll` is missing, plus direct jump to **Settings → Tools & GPU**.
+  - Added direct in-app FFmpeg download with progress bar in Settings and First-Run Wizard (no WinGet, no admin rights, no app restart required), plus warnings for broken custom paths.
+  - Dragging a folder onto the main window now adds it as an active watched folder; dragging unsupported files shows a clear status message.
+
+### Improved
+- **Zero-Restart External PATH & Antivirus Recovery:**
+  - `FfmpegLocator` now checks `%LocalAppData%\ClipCutter\bin` and fresh Windows User/Machine registry `PATH`, and handles `Win32Exception` launch failures (e.g. antivirus block) cleanly via `FfmpegMissingException`.
+- **Human-Friendly Video Read Errors:**
+  - `FfprobeService` now detects 0-byte files and translates common FFmpeg errors (`moov atom not found`, `Permission denied`, `Invalid data`) into plain-language messages (for example, when a recording is still in progress).
+
 ## [1.0.0-rc.1] - 2026-12-28
 
 ### Added

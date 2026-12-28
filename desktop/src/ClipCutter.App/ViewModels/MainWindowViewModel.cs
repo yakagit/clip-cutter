@@ -109,6 +109,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public MpvPlayerController Player { get; } = new();
     public event Action<string, string, Exception?>? ErrorDialogRequested;
+    public event Func<FfmpegMissingException, Task<bool>>? FfmpegRecoveryRequested;
+
+    [ObservableProperty] private bool _isFfmpegMissingBannerVisible;
+    [ObservableProperty] private bool _isLibMpvMissingBannerVisible;
 
     [ObservableProperty] private VideoInfo? _currentVideo;
     [ObservableProperty] private bool _hasVideo;
@@ -445,8 +449,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public void RefreshToolStatusSummary()
     {
         var tools = FfmpegLocator.Locate();
+        IsFfmpegMissingBannerVisible = !tools.HasFfmpegPair;
+        IsLibMpvMissingBannerVisible = !tools.HasLibMpv;
         var hw = HardwareCapabilitiesService.Cached?.SummaryText ?? "проверка GPU...";
-        ToolStatusSummary = $"FFmpeg: {(tools.HasFfmpeg ? "OK" : "НЕ НАЙДЕН")} · libmpv: {(tools.HasLibMpv ? "OK" : "НЕ НАЙДЕН")} · {hw}";
+        ToolStatusSummary = $"FFmpeg: {(tools.HasFfmpegPair ? "OK" : "НЕ НАЙДЕН")} · libmpv: {(tools.HasLibMpv ? "OK" : "НЕ НАЙДЕН")} · {hw}";
     }
 
     public async Task CheckForUpdatesOnStartupAsync(CancellationToken ct = default)
@@ -605,7 +611,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         });
     }
 
-    public async Task LoadVideoAsync(string filePath)
+    public async Task LoadVideoAsync(string filePath, bool allowRecoveryRetry = true)
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
         {
@@ -624,6 +630,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         StatusMessage = $"Открытие {Path.GetFileName(filePath)}...";
         NotifyTimelineCommandStates();
 
+        var retryAfterRecovery = false;
         try
         {
             // 1. Probe metadata FIRST so CurrentVideo and Player never diverge on corrupt/cancelled loads
@@ -698,6 +705,20 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             // Another file was opened
         }
+        catch (FfmpegMissingException missingEx)
+        {
+            AppLogger.Warn("MainViewModel", $"FFmpeg missing while opening '{filePath}': {missingEx.Message}");
+            RefreshToolStatusSummary();
+            StatusMessage = "Компонент FFmpeg не найден. Установите его в один клик.";
+            if (allowRecoveryRetry && FfmpegRecoveryRequested is not null)
+            {
+                retryAfterRecovery = await FfmpegRecoveryRequested.Invoke(missingEx);
+            }
+            else
+            {
+                ErrorDialogRequested?.Invoke("Требуется компонент FFmpeg", missingEx.Message, missingEx);
+            }
+        }
         catch (Exception ex)
         {
             AppLogger.Error("MainViewModel", $"Failed to open video '{filePath}'.", ex);
@@ -712,6 +733,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 IsLoadingTimelineAssets = false;
                 NotifyTimelineCommandStates();
             }
+        }
+
+        if (retryAfterRecovery)
+        {
+            await LoadVideoAsync(filePath, allowRecoveryRetry: false);
         }
     }
 
@@ -1574,6 +1600,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             StatusMessage = "Экспорт отменён.";
         }
+        catch (FfmpegMissingException missingEx)
+        {
+            AppLogger.Warn("Export", $"FFmpeg missing during export: {missingEx.Message}");
+            RefreshToolStatusSummary();
+            StatusMessage = "Компонент FFmpeg не найден. Установите его и повторите экспорт.";
+            if (FfmpegRecoveryRequested is not null)
+                _ = await FfmpegRecoveryRequested.Invoke(missingEx);
+            else
+                ErrorDialogRequested?.Invoke("Требуется компонент FFmpeg", missingEx.Message, missingEx);
+        }
         catch (Exception ex)
         {
             AppLogger.Error("Export", "Single video export failed.", ex);
@@ -1652,12 +1688,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         StatusMessage = $"Добавлено в очередь: {Path.GetFileName(opts.OutputPath)} (всего: {ExportQueue.Count})";
     }
 
-    public async Task EnqueueBatchFilesAsync(IEnumerable<string> filePaths)
+    public async Task EnqueueBatchFilesAsync(IEnumerable<string> filePaths, bool allowRecoveryRetry = true)
     {
+        var pathList = filePaths.ToList();
         var added = 0;
         var failed = 0;
         var missingAudioWarnings = 0;
-        foreach (var path in filePaths)
+        foreach (var path in pathList)
         {
             if (!File.Exists(path)) continue;
             try
@@ -1677,6 +1714,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 }
                 ExportQueue.Add(new ExportQueueEntry(info, opts, label));
                 added++;
+            }
+            catch (FfmpegMissingException missingEx)
+            {
+                RefreshToolStatusSummary();
+                StatusMessage = "Компонент FFmpeg не найден. Установите его в один клик.";
+                if (allowRecoveryRetry && FfmpegRecoveryRequested is not null && await FfmpegRecoveryRequested.Invoke(missingEx))
+                {
+                    await EnqueueBatchFilesAsync(pathList, allowRecoveryRetry: false);
+                }
+                return;
             }
             catch (Exception ex)
             {
@@ -1761,6 +1808,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 {
                     item.Status = "Отменено";
                     throw;
+                }
+                catch (FfmpegMissingException missingEx)
+                {
+                    item.Status = "В очереди (нужен FFmpeg)";
+                    RefreshToolStatusSummary();
+                    StatusMessage = "Компонент FFmpeg не найден. Установите его и повторите запуск очереди.";
+                    if (FfmpegRecoveryRequested is not null)
+                        _ = await FfmpegRecoveryRequested.Invoke(missingEx);
+                    return;
                 }
                 catch (Exception ex)
                 {

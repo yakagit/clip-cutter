@@ -60,20 +60,19 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Ensure FFmpeg & FFprobe are available for tests
+      - name: Download verified FFmpeg & FFprobe (9.1 essentials)
         run: |
-          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
-            choco install ffmpeg --no-progress -y
-            if ($LASTEXITCODE -ne 0) { throw "choco install ffmpeg failed ($LASTEXITCODE)" }
-          }
-          ffmpeg -version | Select-Object -First 2
+          .\desktop\scripts\download-ffmpeg.ps1
+          $ff = ".\desktop\native\win-x64\ffmpeg.exe"
+          $pr = ".\desktop\native\win-x64\ffprobe.exe"
+          & $ff -version | Select-Object -First 2
           if ($LASTEXITCODE -ne 0) { throw "ffmpeg -version failed ($LASTEXITCODE)" }
-          ffprobe -version | Select-Object -First 2
+          & $pr -version | Select-Object -First 2
           if ($LASTEXITCODE -ne 0) { throw "ffprobe -version failed ($LASTEXITCODE)" }
-          $encoders = (ffmpeg -hide_banner -encoders) -join "`n"
+          $encoders = (& $ff -hide_banner -encoders) -join "`n"
           if ($LASTEXITCODE -ne 0) { throw "ffmpeg -encoders failed ($LASTEXITCODE)" }
-          if ($encoders -notmatch '\blibx264\b') { throw "Required encoder libx264 is missing in FFmpeg." }
-          if ($encoders -notmatch '\baac\b') { throw "Required encoder aac is missing in FFmpeg." }
+          if ($encoders -notmatch '\blibx264\b') { throw "Required encoder libx264 is missing in bundled FFmpeg." }
+          if ($encoders -notmatch '\baac\b') { throw "Required encoder aac is missing in bundled FFmpeg." }
 
       - name: Download verified libmpv-2.dll
         run: |
@@ -96,6 +95,7 @@ jobs:
             -c Release -r win-x64 --self-contained true `
             -p:PublishReadyToRun=true `
             -p:RequireLibMpv=true `
+            -p:RequireFfmpeg=true `
             -p:ClipCutterGitHubRepo=$env:GITHUB_REPOSITORY `
             -p:Version=$env:RELEASE_VERSION `
             -o .\desktop\publish\win-x64
@@ -126,7 +126,7 @@ jobs:
           $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zipPath))
           try {
             $entries = $archive.Entries | ForEach-Object { $_.FullName }
-            foreach ($required in @('ClipCutter.exe', 'libmpv-2.dll', 'LICENSE', 'THIRD-PARTY-NOTICES.md')) {
+            foreach ($required in @('ClipCutter.exe', 'libmpv-2.dll', 'ffmpeg.exe', 'ffprobe.exe', 'LICENSE', 'THIRD-PARTY-NOTICES.md')) {
               if ($entries -notcontains $required) {
                 throw "Portable ZIP is missing required file: $required"
               }

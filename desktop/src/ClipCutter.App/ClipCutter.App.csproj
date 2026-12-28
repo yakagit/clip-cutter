@@ -33,6 +33,22 @@
     </Content>
   </ItemGroup>
 
+  <ItemGroup Condition="Exists('..\..\native\win-x64\ffmpeg.exe')">
+    <Content Include="..\..\native\win-x64\ffmpeg.exe">
+      <Link>ffmpeg.exe</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('..\..\native\win-x64\ffprobe.exe')">
+    <Content Include="..\..\native\win-x64\ffprobe.exe">
+      <Link>ffprobe.exe</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
   <ItemGroup>
     <Content Include="..\..\..\LICENSE" Condition="Exists('..\..\..\LICENSE')">
       <Link>LICENSE</Link>
@@ -49,6 +65,11 @@
   <Target Name="RequireLibMpvForRelease" BeforeTargets="BeforeBuild;PrepareForPublish"
           Condition="'$(RequireLibMpv)' == 'true' And !Exists('..\..\native\win-x64\libmpv-2.dll')">
     <Error Text="libmpv-2.dll is required for release packaging. Run desktop/scripts/download-libmpv.ps1 first." />
+  </Target>
+
+  <Target Name="RequireFfmpegForRelease" BeforeTargets="BeforeBuild;PrepareForPublish"
+          Condition="'$(RequireFfmpeg)' == 'true' And (!Exists('..\..\native\win-x64\ffmpeg.exe') Or !Exists('..\..\native\win-x64\ffprobe.exe'))">
+    <Error Text="ffmpeg.exe and ffprobe.exe are required for release packaging. Run desktop/scripts/download-ffmpeg.ps1 first." />
   </Target>
 
   <ItemGroup Condition="Exists('Assets\app.ico')">

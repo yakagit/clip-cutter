@@ -298,5 +298,6 @@ public sealed record ToolPaths(
 {
     public bool HasFfmpeg => !string.IsNullOrWhiteSpace(FfmpegPath) && File.Exists(FfmpegPath);
     public bool HasFfprobe => !string.IsNullOrWhiteSpace(FfprobePath) && File.Exists(FfprobePath);
+    public bool HasFfmpegPair => HasFfmpeg && HasFfprobe;
     public bool HasLibMpv => !string.IsNullOrWhiteSpace(LibMpvPath) && File.Exists(LibMpvPath);
 }
