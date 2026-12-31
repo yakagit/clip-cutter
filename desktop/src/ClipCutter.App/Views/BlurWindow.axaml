@@ -1,0 +1,76 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="using:ClipCutter.Controls"
+        x:Class="ClipCutter.Views.BlurWindow"
+        Title="Размытие — Clip Cutter" Width="1100" Height="666" MinWidth="860" MinHeight="555"
+        WindowStartupLocation="CenterOwner">
+  <Grid Margin="18" RowDefinitions="Auto,*,Auto" RowSpacing="14">
+    <Grid ColumnDefinitions="*,Auto">
+      <StackPanel Spacing="3">
+        <TextBlock Text="Размытие" FontSize="20" FontWeight="SemiBold"/>
+        <TextBlock Text="Интервалы отсчитываются от начала исходного видео." FontSize="12" Foreground="#AAB4CA"/>
+      </StackPanel>
+      <ToggleButton Grid.Column="1" Classes="chip" x:Name="Preview" Content="Показать результат"
+                    VerticalAlignment="Center" Padding="16,9"/>
+    </Grid>
+    <Grid Grid.Row="1" ColumnDefinitions="*,310" ColumnSpacing="16">
+      <Grid RowDefinitions="*,Auto,Auto,Auto" RowSpacing="8">
+        <Border Background="#080A10" ClipToBounds="True" CornerRadius="8">
+          <controls:RegionCanvas x:Name="Surface"/>
+        </Border>
+        <TextBlock Grid.Row="1" x:Name="FrameStatus" FontSize="12" TextWrapping="Wrap" Foreground="#B6BED4"/>
+        <Slider Grid.Row="2" x:Name="Scrubber" Minimum="0"/>
+        <Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="6">
+          <Button Classes="pill" Content="−1 кадр" Click="Back"/>
+          <Button Grid.Column="1" Classes="pill" Content="+1 кадр" Click="Next"/>
+          <TextBlock Grid.Column="2" x:Name="Clock" FontFamily="Consolas" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+          <Button Grid.Column="3" Classes="pill" Content="К началу области" Click="GoToStart"/>
+        </Grid>
+      </Grid>
+      <Border Grid.Column="1" Classes="panel" Padding="14">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="10" Margin="0,0,6,0">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="Области" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+              <Button Grid.Column="1" Classes="pill" Content="+ Добавить" Click="Add"/>
+            </Grid>
+            <ComboBox x:Name="Regions" HorizontalAlignment="Stretch" FontSize="12" />
+            <StackPanel x:Name="Details" Spacing="9">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                <Button Classes="pill" Content="Весь экран" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="FullFrame"/>
+                <Button Grid.Column="1" Classes="pill" Content="Удалить" Click="Remove" Foreground="#FF9B9B"/>
+              </Grid>
+              <TextBlock x:Name="Geometry" Foreground="#ABB3C9" FontSize="12"/>
+              <Border Height="1" Background="#303648" Margin="0,3"/>
+              <Grid ColumnDefinitions="38,*,Auto" RowDefinitions="Auto,Auto" RowSpacing="6" ColumnSpacing="6">
+                <TextBlock Text="От" VerticalAlignment="Center"/>
+                <TextBox Grid.Column="1" x:Name="Start" PlaceholderText="00:00.000" FontFamily="Consolas"/>
+                <Button Grid.Column="2" Classes="pill" Content="Здесь" Click="UseStart"/>
+                <TextBlock Grid.Row="1" Text="До" VerticalAlignment="Center"/>
+                <TextBox Grid.Row="1" Grid.Column="1" x:Name="End" PlaceholderText="00:00.000" FontFamily="Consolas"/>
+                <Button Grid.Row="1" Grid.Column="2" Classes="pill" Content="Здесь" Click="UseEnd"/>
+              </Grid>
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                <Button Classes="pill" Content="От In до Out" Click="UseSelection" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"/>
+                <Button Grid.Column="1" Classes="pill" Content="Всё видео" Click="UseVideo" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"/>
+              </Grid>
+              <TextBlock x:Name="InvalidTime" Text="Нужно указать начало и конец в пределах видео. Конец должен быть позже начала."
+                         TextWrapping="Wrap" Foreground="#FFAD91" FontSize="12" IsVisible="False"/>
+              <Border Height="1" Background="#303648" Margin="0,3"/>
+              <TextBlock x:Name="PowerLabel" FontSize="13" FontWeight="SemiBold"/>
+              <Slider x:Name="Power" Minimum="1" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True"/>
+              <CheckBox x:Name="Opaque" Content="Закрыть чёрной заливкой" FontSize="13"/>
+              <TextBlock Text="Для переписки и паролей используйте заливку. При размытии часть деталей может остаться видимой."
+                         TextWrapping="Wrap" FontSize="12" Foreground="#ABB3C9"/>
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </Border>
+    </Grid>
+    <Grid Grid.Row="2" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+      <TextBlock x:Name="Hint" TextWrapping="Wrap" FontSize="12" Foreground="#B6BED4" VerticalAlignment="Center" Margin="0,0,14,0"/>
+      <Button Grid.Column="1" Classes="pill" Content="Отмена" Click="Cancel" Padding="16,9"/>
+      <Button Grid.Column="2" Classes="accent" x:Name="ApplyButton" Content="Применить" Click="Apply"/>
+    </Grid>
+  </Grid>
+</Window>

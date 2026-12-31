@@ -6,7 +6,7 @@ public static class SizeEstimator
 {
     public static SizeEstimate Estimate(VideoInfo source, ExportOptions options)
     {
-        var duration = Math.Max(0.1, options.EndSec - options.StartSec);
+        var duration = Math.Max(0.1, options.ResolveEffectiveDurationSec());
         var ratio = source.DurationSec > 0 ? Math.Clamp(duration / source.DurationSec, 0.001, 1.0) : 1.0;
         var rawCutMB = Math.Round(source.SizeMB * ratio, 1);
 
@@ -35,8 +35,8 @@ public static class SizeEstimator
         var targetH = ExportArgumentBuilder.ComputeTargetHeight(
             source.Video.Height, options, duration, out var targetVideoKbps, out var audioKbps);
 
-        var hasAudio = ExportArgumentBuilder.ResolveAudioIndices(source, options).Count > 0;
-        var effAudioKbps = hasAudio ? audioKbps : 0;
+        var outAudioStreams = AudioTrackGraphBuilder.EstimateOutputAudioStreamCount(source, options);
+        var effAudioKbps = outAudioStreams * audioKbps;
 
         if (options.OptimizeSize && options.TargetSizeMB > 0)
         {

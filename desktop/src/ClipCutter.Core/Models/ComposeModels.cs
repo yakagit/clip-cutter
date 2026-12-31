@@ -16,6 +16,7 @@ public enum MergeTransitionType
 
 public sealed class MergeClipItem
 {
+    public IReadOnlyList<BlurRegion> BlurRegions { get; init; } = [];
     public required string FilePath { get; init; }
     public double StartSec { get; init; }
     /// <summary>
@@ -104,6 +105,7 @@ public enum OverlayPositionPreset
 
 public sealed class OverlayClipItem
 {
+    public IReadOnlyList<BlurRegion> BlurRegions { get; init; } = [];
     public required string FilePath { get; init; }
 
     /// <summary>
@@ -159,6 +161,7 @@ public sealed class OverlayClipItem
 
 public sealed class PipOptions
 {
+    public IReadOnlyList<BlurRegion> BlurRegions { get; init; } = [];
     public required string BaseVideoPath { get; init; }
     public double BaseStartSec { get; init; }
     public double? BaseEndSec { get; init; }
@@ -182,6 +185,7 @@ public sealed class PipOptions
     public PipOptions WithOutputPath(string newOutputPath) => new()
     {
         BaseVideoPath = BaseVideoPath,
+        BlurRegions = BlurRegions,
         BaseStartSec = BaseStartSec,
         BaseEndSec = BaseEndSec,
         MuteBaseAudio = MuteBaseAudio,

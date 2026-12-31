@@ -36,7 +36,7 @@ public sealed partial class VideoExporter
 
         CheckDiskSpace(outDir ?? AppContext.BaseDirectory, source, options);
 
-        var clipDuration = Math.Max(0.02, options.EndSec - options.StartSec);
+        var clipDuration = options.ResolveEffectiveDurationSec();
         var caps = HardwareCapabilitiesService.Cached ?? await _hwCapsService.DetectAsync(ct: ct).ConfigureAwait(false);
         var tempOutputPath = PathSafety.CreateUniqueTempOutputPath(fullOutput);
         var tempOptions = options.WithOutputPath(tempOutputPath);
@@ -169,14 +169,40 @@ public sealed partial class VideoExporter
 
     private static void ValidateOptions(VideoInfo source, ExportOptions options)
     {
-        if (options.StartSec < 0 || options.StartSec >= source.DurationSec)
-            throw new ArgumentOutOfRangeException(nameof(options), $"Начало отрезка ({options.StartSec:0.##} с) вне длительности видео ({source.DurationSec:0.##} с).");
+        if (options.KeptSegments.Count > 0)
+        {
+            foreach (var seg in options.KeptSegments)
+            {
+                if (seg.StartSec < 0 || seg.StartSec >= source.DurationSec)
+                    throw new ArgumentOutOfRangeException(nameof(options), $"Начало фрагмента ({seg.StartSec:0.##} с) вне длительности видео ({source.DurationSec:0.##} с).");
+                if (seg.EndSec <= seg.StartSec)
+                    throw new ArgumentOutOfRangeException(nameof(options), "Конец фрагмента должен быть больше начала.");
+            }
+        }
+        else
+        {
+            if (options.StartSec < 0 || options.StartSec >= source.DurationSec)
+                throw new ArgumentOutOfRangeException(nameof(options), $"Начало отрезка ({options.StartSec:0.##} с) вне длительности видео ({source.DurationSec:0.##} с).");
 
-        if (options.EndSec <= options.StartSec)
-            throw new ArgumentOutOfRangeException(nameof(options), "Конец отрезка должен быть больше начала.");
+            if (options.EndSec <= options.StartSec)
+                throw new ArgumentOutOfRangeException(nameof(options), "Конец отрезка должен быть больше начала.");
+        }
 
-        if (string.Equals(Path.GetFullPath(options.InputPath), Path.GetFullPath(options.OutputPath), StringComparison.OrdinalIgnoreCase))
+        var fullOut = Path.GetFullPath(options.OutputPath);
+        if (string.Equals(Path.GetFullPath(options.InputPath), fullOut, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Выходной файл не может перезаписывать исходный видеофайл.");
+
+        foreach (var tr in options.AudioTracks)
+        {
+            if (tr.IsExternal && !string.IsNullOrWhiteSpace(tr.ExternalFilePath))
+            {
+                var extFull = Path.GetFullPath(tr.ExternalFilePath);
+                if (!File.Exists(extFull))
+                    throw new FileNotFoundException($"Внешний аудиофайл не найден: {extFull}", extFull);
+                if (string.Equals(extFull, fullOut, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Выходной файл не может перезаписывать подключённый аудиофайл.");
+            }
+        }
     }
 
     private static void CheckDiskSpace(string outputDir, VideoInfo source, ExportOptions options)

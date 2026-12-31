@@ -13,7 +13,7 @@
         WindowStartupLocation="CenterScreen"
         DragDrop.AllowDrop="True">
 
-  <Grid RowDefinitions="50,Auto,*,186,28" Background="#12141A">
+  <Grid RowDefinitions="50,Auto,*,Auto,28" Background="#12141A">
 
     <!-- ==================== ROW 0: TOP TOOLBAR ==================== -->
     <Border Grid.Row="0" Background="#171A22" BorderBrush="#262B38" BorderThickness="0,0,0,1" Padding="14,0">
@@ -314,6 +314,15 @@
               </Border>
             </Grid>
 
+            <Button Classes="pill" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                    Click="OnEditBlurClick" IsEnabled="{Binding CanEditBlur}" Padding="12,9"
+                    ToolTip.Tip="Скрыть часть кадра или весь экран на выбранное время">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding BlurLabel}" FontWeight="SemiBold" Foreground="#C4BAFF" />
+                <TextBlock Grid.Column="1" Text="Область и время  ›" Foreground="#ABB3C9" />
+              </Grid>
+            </Button>
+
             <!-- Optimize Size Master Toggle -->
             <Border Classes="card" Padding="12,10">
               <Grid ColumnDefinitions="*,Auto">
@@ -329,7 +338,7 @@
             <Border Classes="card" Padding="12" IsVisible="{Binding IsUnoptimizedPanelVisible}">
               <StackPanel Spacing="8">
                 <TextBlock Text="Режим без сжатия" FontSize="12" FontWeight="SemiBold" Foreground="#B8C0D6" />
-                <RadioButton GroupName="UnoptMode" IsChecked="{Binding UseStreamCopy}"
+                <RadioButton GroupName="UnoptMode" IsChecked="{Binding UseStreamCopy}" IsEnabled="{Binding CanUseStreamCopy}"
                              Content="Мгновенно (Stream Copy, -c copy)" FontSize="12.5" />
                 <TextBlock Text="За доли секунды без потери качества. Рез по ближайшему ключевому кадру."
                            FontSize="11" Foreground="#7E879E" Margin="26,-4,0,2" TextWrapping="Wrap" />
@@ -410,28 +419,119 @@
               </StackPanel>
             </Border>
 
-            <!-- Audio Tracks Control -->
-            <Border Classes="card" Padding="10" IsVisible="{Binding HasAnyAudioTracks}">
-              <StackPanel Spacing="6">
-                <TextBlock Text="Аудиодорожки" FontSize="12" FontWeight="SemiBold" Foreground="#C9D0E0" />
+            <!-- Multi-Track Audio Control & Stems Export -->
+            <Border Classes="card" Padding="10" IsVisible="{Binding HasVideo}">
+              <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="Аудиодорожки и звук" FontSize="12" FontWeight="SemiBold" Foreground="#C9D0E0" VerticalAlignment="Center" />
+                  <Button Grid.Column="1" Classes="pill" Padding="8,3" Click="OnAddExternalAudioClick"
+                          IsEnabled="{Binding !IsExporting}"
+                          ToolTip.Tip="Добавить внешний звук / музыку (.mp3, .wav, .flac, .m4a, .opus) на отдельную дорожку">
+                    <TextBlock Text="+ Звук" FontSize="11.5" Foreground="#F6AD55" FontWeight="SemiBold" />
+                  </Button>
+                </Grid>
+
+                <!-- Video export audio routing: Mix vs Separate Tracks vs Mute -->
                 <UniformGrid Columns="3">
-                  <ToggleButton Classes="chip" Margin="2" Padding="6,5" HorizontalAlignment="Stretch"
-                                IsChecked="{Binding IsAudioMixAll}" Content="Микс всех" />
-                  <ToggleButton Classes="chip" Margin="2" Padding="6,5" HorizontalAlignment="Stretch"
-                                IsChecked="{Binding IsAudioSelected}" Content="Выборочно" />
-                  <ToggleButton Classes="chip" Margin="2" Padding="6,5" HorizontalAlignment="Stretch"
-                                IsChecked="{Binding IsAudioMute}" Content="Без звука" />
+                  <ToggleButton Classes="chip" Margin="2" Padding="5,5" HorizontalAlignment="Stretch"
+                                IsChecked="{Binding IsAudioLayoutMix}"
+                                ToolTip.Tip="Свести все активные дорожки в одну общую стереодорожку"
+                                Content="Свести в микс" />
+                  <ToggleButton Classes="chip" Margin="2" Padding="5,5" HorizontalAlignment="Stretch"
+                                IsChecked="{Binding IsAudioLayoutSeparate}"
+                                ToolTip.Tip="Сохранить каждую активную дорожку отдельным потоком внутри видеофайла (для Premiere / DaVinci / Vegas)"
+                                Content="По дорожкам" />
+                  <ToggleButton Classes="chip" Margin="2" Padding="5,5" HorizontalAlignment="Stretch"
+                                IsChecked="{Binding IsAudioMute}"
+                                ToolTip.Tip="Экспортировать видео без звука"
+                                Content="Без звука" />
                 </UniformGrid>
-                <ItemsControl ItemsSource="{Binding AudioTrackChoices}" IsVisible="{Binding IsAudioSelected}" Margin="0,4,0,0">
+
+                <!-- Track rows list -->
+                <ItemsControl ItemsSource="{Binding AudioTrackRows}" IsVisible="{Binding HasAnyAudioTracks}">
                   <ItemsControl.ItemTemplate>
-                    <DataTemplate DataType="vm:AudioTrackChoice">
-                      <CheckBox IsChecked="{Binding IsSelected}" Content="{Binding Label}" FontSize="12" Margin="0,2" />
+                    <DataTemplate DataType="vm:AudioTrackRowViewModel">
+                      <Border Background="#171B26" BorderBrush="#283046" BorderThickness="1" CornerRadius="6" Padding="7,5" Margin="0,2">
+                        <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="4">
+                          <Button Grid.Column="0" Background="Transparent" BorderThickness="0" Padding="2,1"
+                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                  Command="{Binding SelectCommand}" ToolTip.Tip="Выбрать дорожку на таймлайне">
+                            <StackPanel Spacing="1">
+                              <TextBlock Text="{Binding Title}" FontSize="11.5" FontWeight="Medium"
+                                         Foreground="#E7EAF3" TextTrimming="CharacterEllipsis" />
+                              <TextBlock Text="{Binding DetailsBadge}" FontSize="10" Foreground="#8C95AD"
+                                         IsVisible="{Binding HasDetails}" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                          </Button>
+                          <TextBlock Grid.Column="1" Text="{Binding VolumeBadge}" FontSize="10.5"
+                                     FontFamily="Consolas, monospace" Foreground="#9AA4BF"
+                                     VerticalAlignment="Center" Margin="2,0" />
+                          <ToggleButton Grid.Column="2" Classes="chip" Padding="6,2"
+                                        IsChecked="{Binding IsMuted, Mode=OneWay}"
+                                        Command="{Binding ToggleMuteCommand}"
+                                        ToolTip.Tip="Выключить / включить дорожку (Mute)" Content="M" />
+                          <ToggleButton Grid.Column="3" Classes="chip" Padding="6,2"
+                                        IsChecked="{Binding IsSolo, Mode=OneWay}"
+                                        Command="{Binding ToggleSoloCommand}"
+                                        ToolTip.Tip="Слушать и экспортировать только Solo-дорожки" Content="S" />
+                          <Button Grid.Column="4" Classes="pill" Padding="6,2"
+                                  IsVisible="{Binding ShowResetOrRemove}"
+                                  Command="{Binding ResetOrRemoveCommand}"
+                                  ToolTip.Tip="{Binding ResetOrRemoveTooltip}"
+                                  Content="{Binding ResetOrRemoveGlyph}" />
+                        </Grid>
+                      </Border>
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
-                <TextBlock Text="ℹ Ни одна дорожка не отмечена — итоговый файл будет без звука."
+
+                <!-- Selected audio track fine inspector -->
+                <Border Background="#161A26" BorderBrush="#2E3650" BorderThickness="1" CornerRadius="6" Padding="8,6"
+                        IsVisible="{Binding HasSelectedAudioTrack}">
+                  <StackPanel Spacing="5">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Text="{Binding SelectedAudioTrackTitle}" FontSize="11.5" FontWeight="SemiBold"
+                                 Foreground="#C4BAFF" TextTrimming="CharacterEllipsis" />
+                      <CheckBox Grid.Column="1" IsChecked="{Binding SelectedTrackHasSmoothFade}"
+                                Content="Fade 0.35с" FontSize="11"
+                                ToolTip.Tip="Плавное нарастание и затухание звука на краях дорожки" />
+                    </Grid>
+                    <Grid ColumnDefinitions="Auto,*,42" ColumnSpacing="6">
+                      <TextBlock Text="Громкость:" FontSize="11" Foreground="#9AA4BF" VerticalAlignment="Center" />
+                      <Slider Grid.Column="1" Minimum="0" Maximum="200" Value="{Binding SelectedTrackVolumePercent}" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="2" Text="{Binding SelectedTrackVolumeText}" FontSize="11"
+                                 FontFamily="Consolas, monospace" Foreground="#DCE1EE"
+                                 HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </Grid>
+                  </StackPanel>
+                </Border>
+
+                <TextBlock Text="ℹ Все дорожки заглушены (Mute) — видео будет сохранено без звука."
                            FontSize="11" Foreground="#F6C86E" TextWrapping="Wrap"
                            IsVisible="{Binding HasEmptySelectedAudioWarning}" />
+
+                <!-- 1-Click Separate Audio Stems Export -->
+                <Border Background="#17202B" BorderBrush="#283C52" BorderThickness="1" CornerRadius="6" Padding="8,7"
+                        IsVisible="{Binding HasAnyAudioTracks}">
+                  <StackPanel Spacing="6">
+                    <TextBlock Text="Выгрузка звука отдельными аудиофайлами" FontSize="11" FontWeight="SemiBold" Foreground="#9BC5F2" />
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                      <ComboBox Grid.Column="0" ItemsSource="{Binding StemFormatOptions}"
+                                SelectedItem="{Binding SelectedStemFormatOption}"
+                                HorizontalAlignment="Stretch" FontSize="11.5" />
+                      <CheckBox Grid.Column="1" IsChecked="{Binding IncludeStemMixFile}"
+                                IsVisible="{Binding CanIncludeStemMix}"
+                                Content="+ микс" FontSize="11" VerticalAlignment="Center"
+                                ToolTip.Tip="Дополнительно сохранить общий сведённый аудиофайл" />
+                    </Grid>
+                    <Button Classes="pill" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                            Command="{Binding ExportAudioStemsCommand}"
+                            IsEnabled="{Binding CanExportAudioStems}"
+                            ToolTip.Tip="Сохранить каждую активную дорожку в отдельный аудиофайл с учётом обрезки и громкости">
+                      <TextBlock Text="🎵 Сохранить дорожки в аудиофайлы" FontSize="12" FontWeight="SemiBold" Foreground="#8DE4D8" />
+                    </Button>
+                  </StackPanel>
+                </Border>
               </StackPanel>
             </Border>
 
@@ -556,7 +656,7 @@
             <Border Background="#182C25" BorderBrush="#2E8B6E" BorderThickness="1" CornerRadius="8" Padding="12"
                     IsVisible="{Binding HasLastExportResult}">
               <StackPanel Spacing="8">
-                <TextBlock Text="✓ Экспорт завершён" FontSize="12.5" FontWeight="Bold" Foreground="#5CE0B2" />
+                <TextBlock Text="{Binding LastExportTitleText}" FontSize="12.5" FontWeight="Bold" Foreground="#5CE0B2" />
                 <TextBlock Text="{Binding LastExportSummaryText}" FontSize="12" Foreground="#E2F5EE" TextWrapping="Wrap" />
                 <Button Classes="accent" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
                         Command="{Binding CopyLastExportToClipboardCommand}"
@@ -565,7 +665,9 @@
                   <Button Grid.Column="0" Classes="pill" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
                           Command="{Binding RevealLastExportCommand}" Content="📂 В Проводнике" />
                   <Button Grid.Column="1" Classes="pill" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
-                          Command="{Binding PreviewLastExportCommand}" Content="▶ Посмотреть" />
+                          Command="{Binding PreviewLastExportCommand}"
+                          IsVisible="{Binding CanPreviewLastExport}"
+                          Content="▶ Посмотреть" />
                 </Grid>
               </StackPanel>
             </Border>
@@ -609,10 +711,10 @@
       </Border>
     </Grid>
 
-    <!-- ==================== ROW 3: INTERACTIVE SKIA TIMELINE ==================== -->
+    <!-- ==================== ROW 3: INTERACTIVE SKIA MULTI-TRACK TIMELINE ==================== -->
     <Border Grid.Row="3" Classes="panel" Margin="10,0,10,6" Padding="8,6">
-      <Grid RowDefinitions="34,*">
-        <!-- Timeline Header Bar -->
+      <Grid RowDefinitions="34,Auto,*">
+        <!-- Row 0: Video Timeline Header Bar -->
         <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="6,0">
           <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <TextBlock Text="In:" FontSize="12" Foreground="#9AA4BF" VerticalAlignment="Center" />
@@ -644,7 +746,7 @@
                     Content="Сбросить" ToolTip.Tip="Выделить весь ролик от начала до конца" />
           </StackPanel>
 
-          <TextBlock Grid.Column="1" Text="Генерация раскадровки и звуковой волны..."
+          <TextBlock Grid.Column="1" Text="Генерация раскадровки и звуковых волн..."
                      FontSize="11.5" Foreground="#7E879E" HorizontalAlignment="Center" VerticalAlignment="Center"
                      IsVisible="{Binding IsLoadingTimelineAssets}" />
 
@@ -658,8 +760,54 @@
           </StackPanel>
         </Grid>
 
-        <!-- Custom Skia Timeline Control -->
-        <controls:TimelineControl Grid.Row="1"
+        <!-- Row 1: Audio Track Editing Toolbar -->
+        <Border Grid.Row="1" Background="#171B26" BorderBrush="#262D40" BorderThickness="1" CornerRadius="6"
+                Margin="6,4,6,0" Padding="8,4" IsVisible="{Binding HasVideo}">
+          <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
+            <Button Grid.Column="0" Classes="pill" Padding="9,3" Click="OnAddExternalAudioClick"
+                    IsEnabled="{Binding !IsExporting}"
+                    ToolTip.Tip="Добавить внешний звук или музыку (.mp3, .wav, .flac, .m4a, .opus) отдельной дорожкой">
+              <TextBlock Text="+ Добавить звук" FontSize="11.5" Foreground="#F6AD55" FontWeight="SemiBold" />
+            </Button>
+
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                        IsVisible="{Binding HasSelectedAudioTrack}">
+              <Border Background="#242A3E" CornerRadius="4" Padding="7,3">
+                <TextBlock Text="{Binding SelectedAudioTrackTitle}" FontSize="11.5" FontWeight="SemiBold"
+                           Foreground="#C4BAFF" MaxWidth="200" TextTrimming="CharacterEllipsis" />
+              </Border>
+              <Button Classes="pill" Padding="8,3" Command="{Binding MuteSelectionOnTrackCommand}"
+                      Content="🔇 Заглушить [In..Out]"
+                      ToolTip.Tip="Заглушить звук только на выбранной дорожке в диапазоне [In..Out] (клавиша M)" />
+              <Button Classes="pill" Padding="8,3" Command="{Binding KeepSelectionOnTrackCommand}"
+                      Content="🔊 Оставить [In..Out]"
+                      ToolTip.Tip="Оставить звук выбранной дорожки только внутри [In..Out], заглушив края" />
+              <Button Classes="pill" Padding="8,3" Command="{Binding TrimTrackStartAtPlayheadCommand}"
+                      Content="[ Звук отсюда"
+                      ToolTip.Tip="Установить начало звука выбранной дорожки в текущей позиции ползунка" />
+              <Button Classes="pill" Padding="8,3" Command="{Binding TrimTrackEndAtPlayheadCommand}"
+                      Content="Звук досюда ]"
+                      ToolTip.Tip="Установить конец звука выбранной дорожки в текущей позиции ползунка" />
+              <Button Classes="pill" Padding="8,3" Command="{Binding ResetOrRemoveSelectedTrackCommand}"
+                      Content="{Binding SelectedTrackResetLabel}"
+                      ToolTip.Tip="Сбросить изменения выбранной аудиодорожки (или удалить внешнюю дорожку)" />
+            </StackPanel>
+
+            <TextBlock Grid.Column="2" Text="{Binding SelectedTrackRangeSummary}"
+                       FontSize="11" Foreground="#8C95AD" VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis" />
+
+            <Button Grid.Column="3" Classes="pill" Padding="9,3"
+                    Command="{Binding ExportAudioStemsCommand}"
+                    IsEnabled="{Binding CanExportAudioStems}"
+                    ToolTip.Tip="Быстро выгрузить активные аудиодорожки в отдельные файлы">
+              <TextBlock Text="🎵 В аудиофайлы" FontSize="11.5" Foreground="#8DE4D8" />
+            </Button>
+          </Grid>
+        </Border>
+
+        <!-- Row 2: Custom Skia Multi-Track Timeline Control -->
+        <controls:TimelineControl Grid.Row="2"
                                   x:Name="Timeline"
                                   Margin="0,4,0,0"
                                   DurationSec="{Binding DurationSec}"
@@ -667,10 +815,13 @@
                                   InSec="{Binding InSec}"
                                   OutSec="{Binding OutSec}"
                                   CutRanges="{Binding CutRanges}"
+                                  BlurRegions="{Binding BlurRegions}"
                                   SourceFps="{Binding SourceFps}"
                                   Zoom="{Binding TimelineZoom, Mode=TwoWay}"
                                   ScrollOffsetSec="{Binding TimelineScrollSec, Mode=TwoWay}"
                                   WaveformPeaks="{Binding WaveformPeaks}"
+                                  AudioLanes="{Binding TimelineAudioLanes}"
+                                  SelectedAudioTrackId="{Binding SelectedAudioTrackId}"
                                   FilmstripPaths="{Binding FilmstripPaths}" />
       </Grid>
     </Border>
@@ -680,7 +831,7 @@
       <Grid ColumnDefinitions="*,Auto,Auto">
         <TextBlock Grid.Column="0" Text="{Binding StatusMessage}" FontSize="11.5" Foreground="#A5AEC4"
                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-        <TextBlock Grid.Column="1" Text="Space: Пауза · ,/.: Кадр · ←/→: ±1с · I/O: Границы · Ctrl+E: Экспорт"
+        <TextBlock Grid.Column="1" Text="Space: Пауза · ,/.: Кадр · ←/→: ±1с · I/O: Границы · ПКМ/M: Глушить звук · Ctrl+E: Экспорт"
                    FontSize="11" Foreground="#646D85" VerticalAlignment="Center" Margin="12,0" />
         <TextBlock Grid.Column="2" Text="{Binding ToolStatusSummary}" FontSize="11" Foreground="#6E7891"
                    VerticalAlignment="Center" />

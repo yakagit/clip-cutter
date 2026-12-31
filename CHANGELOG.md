@@ -5,6 +5,18 @@ All notable changes to **Clip Cutter** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-rc.4] - 2026-12-31
+
+### Added
+- **Multi-Track Audio Timeline, Live Preview & Stems Export (`AudioTrackGraphBuilder` + `AudioStemExporter` + `AudioPreviewCacheService`):**
+  - Separate per-track audio waveforms on `TimelineControl` (e.g. Game + Microphone from ShadowPlay / OBS) with track headers, `Mute` / `Solo` toggles, `0–200%` volume control, smooth `Fade 0.35s` at effective clip boundaries, independent track edge trimming, and `Right-Drag` / `Shift+Drag` (or `M`) interval muting without cutting video.
+  - External audio overlay (`.mp3`, `.wav`, `.flac`, `.m4a`, `.aac`, `.ogg`, `.opus`, `.wma`, `.mka`, `.aiff`) via `+ Добавить звук` or drag-and-drop onto the window, with free timeline placement, edge slip-trimming, and sample-accurate cached WAV alignment for live `libmpv` preview.
+  - Flexible output routing: **«Свести в микс»** (single stereo mix), **«По дорожкам»** (preserve separate edited audio streams with track titles inside `MP4`/`MKV`/`MOV`/`WebM` for Premiere / DaVinci / Vegas, including across middle cuts and GPU video pipelines), or **«Без звука»**.
+  - Single-pass **Audio Stems Export** (**«🎵 Сохранить дорожки в аудиофайлы»**) into separate `WAV`, `FLAC`, `MP3`, `M4A`, or `Opus` files (plus optional combined mix) with multi-file `CF_HDROP` clipboard copy (`Ctrl+V`).
+- **Video Region Blur & Redaction (`BlurWindow` + `RegionCanvas` + `BlurFilter` + `BlurPreview`):**
+  - Multi-region Gaussian blur (`1–100`) and opaque black redaction fill (`drawbox`) over custom rectangles or full screen across arbitrary `[От..До)` source-time intervals, marked directly on the video timeline and integrated with `Ctrl+Z` / `Ctrl+Y`.
+  - In-memory-only frame preview in `BlurWindow` (no unredacted frames written to disk cache), live `libmpv` preview with automatic coordinate mapping for rotated (`90°`/`180°`/`270°`) videos, HDR10/HLG preservation & SDR tonemapping support, and full support across single-clip, middle-cut, `GIF`, `Merge`, and `PiP` exports.
+
 ## [1.0.0-rc.3] - 2026-12-28
 
 ### Added

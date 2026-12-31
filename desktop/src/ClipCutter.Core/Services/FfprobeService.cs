@@ -8,6 +8,133 @@ namespace ClipCutter.Core.Services;
 
 public sealed class FfprobeService
 {
+    public static readonly HashSet<string> SupportedAudioExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".mka", ".aiff"
+    };
+
+    public async Task<AudioFileInfo> ProbeAudioAsync(string filePath, CancellationToken ct = default)
+    {
+        var absPath = Path.GetFullPath(filePath);
+        if (!File.Exists(absPath))
+            throw new FileNotFoundException($"Аудиофайл не найден: {absPath}", absPath);
+
+        var fileInfo = new FileInfo(absPath);
+        if (fileInfo.Length == 0)
+            throw new InvalidOperationException("Аудиофайл пустой (0 байт).");
+
+        var (_, ffprobe) = FfmpegLocator.RequireFfmpeg();
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = ffprobe,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        psi.ArgumentList.Add("-v");
+        psi.ArgumentList.Add("error");
+        psi.ArgumentList.Add("-show_format");
+        psi.ArgumentList.Add("-show_streams");
+        psi.ArgumentList.Add("-of");
+        psi.ArgumentList.Add("json");
+        psi.ArgumentList.Add(absPath);
+
+        Process proc;
+        try
+        {
+            proc = Process.Start(psi)
+                ?? throw new InvalidOperationException("Не удалось запустить ffprobe.");
+        }
+        catch (Win32Exception ex)
+        {
+            FfmpegLocator.InvalidateCache();
+            AppLogger.Error("FfprobeService", $"Failed to start ffprobe '{ffprobe}' (Win32={ex.NativeErrorCode}).", ex);
+            throw new FfmpegMissingException(
+                $"Не удалось запустить ffprobe.exe ({ex.Message}). Возможно, файл удалён, повреждён или заблокирован антивирусом.",
+                missingFfmpeg: false,
+                missingFfprobe: true,
+                blockedBySystemOrAntivirus: true,
+                innerException: ex);
+        }
+
+        using (proc)
+        {
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
+            var stderrTask = proc.StandardError.ReadToEndAsync(ct);
+
+            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+            var stdout = await stdoutTask.ConfigureAwait(false);
+            var stderr = await stderrTask.ConfigureAwait(false);
+
+            if (proc.ExitCode != 0)
+                throw new InvalidOperationException(FormatFriendlyProbeError(proc.ExitCode, stderr, absPath));
+
+            return ParseAudioProbeJson(stdout, absPath, fileInfo.Length);
+        }
+    }
+
+    public static AudioFileInfo ParseAudioProbeJson(string json, string absPath, long sizeBytes)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        if (!root.TryGetProperty("streams", out var streamsEl) || streamsEl.ValueKind != JsonValueKind.Array)
+            throw new InvalidOperationException($"Не удалось прочитать потоки в аудиофайле: {absPath}");
+
+        AudioTrackInfo? firstTrack = null;
+        var audioIdx = 0;
+
+        foreach (var stream in streamsEl.EnumerateArray())
+        {
+            if (GetString(stream, "codec_type") != "audio")
+                continue;
+
+            var tags = stream.TryGetProperty("tags", out var t) && t.ValueKind == JsonValueKind.Object ? t : default;
+            var title = GetString(tags, "title");
+            if (string.IsNullOrWhiteSpace(title))
+                title = GetString(tags, "handler_name");
+
+            var lang = GetString(tags, "language");
+            if (string.IsNullOrWhiteSpace(lang))
+                lang = "und";
+
+            firstTrack = new AudioTrackInfo(
+                AudioIndex: audioIdx++,
+                StreamIndex: GetInt(stream, "index"),
+                Codec: GetString(stream, "codec_name", "unknown"),
+                Channels: GetInt(stream, "channels"),
+                ChannelLayout: GetString(stream, "channel_layout"),
+                SampleRate: ParseIntString(stream, "sample_rate"),
+                BitrateKbps: (int)Math.Round(ParseLongString(stream, "bit_rate") / 1000.0),
+                Title: title,
+                Language: lang,
+                TimeBase: GetString(stream, "time_base"),
+                StartTimeSec: ParseDoubleString(stream, "start_time"),
+                DurationSec: ParseDoubleString(stream, "duration"));
+            break;
+        }
+
+        if (firstTrack is null)
+            throw new InvalidOperationException($"В файле «{Path.GetFileName(absPath)}» не найдено ни одной аудиодорожки.");
+
+        var formatEl = root.TryGetProperty("format", out var f) ? f : default;
+        var durationSec = ParseDoubleString(formatEl, "duration");
+        if (durationSec <= 0)
+            durationSec = firstTrack.DurationSec;
+        if (durationSec <= 0)
+            throw new InvalidOperationException($"Не удалось определить длительность аудиофайла «{Path.GetFileName(absPath)}».");
+
+        return new AudioFileInfo(
+            FilePath: absPath,
+            FileName: Path.GetFileName(absPath),
+            Extension: Path.GetExtension(absPath).ToLowerInvariant(),
+            SizeBytes: sizeBytes,
+            DurationSec: Math.Round(durationSec, 3),
+            Stream: firstTrack);
+    }
+
     public async Task<VideoInfo> ProbeAsync(string filePath, CancellationToken ct = default)
     {
         var absPath = Path.GetFullPath(filePath);

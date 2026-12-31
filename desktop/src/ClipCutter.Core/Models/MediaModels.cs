@@ -1,3 +1,5 @@
+using ClipCutter.Core.Utils;
+
 namespace ClipCutter.Core.Models;
 
 public sealed record VideoStreamInfo(
@@ -169,6 +171,7 @@ public enum AudioExportMode
 
 public sealed class ExportOptions
 {
+    public IReadOnlyList<BlurRegion> BlurRegions { get; init; } = [];
     public required string InputPath { get; init; }
     public required string OutputPath { get; init; }
     public double StartSec { get; init; }
@@ -214,13 +217,22 @@ public sealed class ExportOptions
 
     public AudioExportMode AudioMode { get; init; } = AudioExportMode.MixAll;
     public IReadOnlyList<int> SelectedAudioIndices { get; init; } = Array.Empty<int>();
+    public IReadOnlyList<TimeRange> KeptSegments { get; init; } = Array.Empty<TimeRange>();
+    public IReadOnlyList<AudioTrackLayer> AudioTracks { get; init; } = Array.Empty<AudioTrackLayer>();
+    public AudioOutputLayout AudioLayout { get; init; } = AudioOutputLayout.MixToSingleTrack;
+
+    public double ResolveEffectiveDurationSec() =>
+        KeptSegments.Count > 0
+            ? Math.Max(0.02, KeptSegments.Sum(s => Math.Max(0.02, s.EndSec - s.StartSec)))
+            : Math.Max(0.02, EndSec - StartSec);
 
     public bool IsFullFile(double videoDurationSec) =>
-        StartSec <= 0.005 && Math.Abs(EndSec - videoDurationSec) <= 0.005;
+        KeptSegments.Count <= 1 && StartSec <= 0.005 && Math.Abs(EndSec - videoDurationSec) <= 0.005;
 
     public ExportOptions WithOutputPath(string newOutputPath, int? targetVideoBitrateOverrideKbps = null) => new()
     {
         InputPath = InputPath,
+        BlurRegions = BlurRegions,
         OutputPath = newOutputPath,
         StartSec = StartSec,
         EndSec = EndSec,
@@ -241,7 +253,10 @@ public sealed class ExportOptions
         TargetSizeMB = TargetSizeMB,
         TargetVideoBitrateOverrideKbps = targetVideoBitrateOverrideKbps ?? TargetVideoBitrateOverrideKbps,
         AudioMode = AudioMode,
-        SelectedAudioIndices = SelectedAudioIndices
+        SelectedAudioIndices = SelectedAudioIndices,
+        KeptSegments = KeptSegments,
+        AudioTracks = AudioTracks,
+        AudioLayout = AudioLayout
     };
 }
 

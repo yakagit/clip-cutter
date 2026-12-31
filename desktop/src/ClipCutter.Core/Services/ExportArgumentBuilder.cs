@@ -1,5 +1,6 @@
 using System.Globalization;
 using ClipCutter.Core.Models;
+using ClipCutter.Core.Utils;
 
 namespace ClipCutter.Core.Services;
 
@@ -60,14 +61,22 @@ public static class ExportArgumentBuilder
         VideoPipelineMode? forcedPipeline = null,
         HardwareCapabilities? capabilities = null)
     {
-        var duration = Math.Max(0.02, options.EndSec - options.StartSec);
-        var isToEnd = options.EndSec >= source.DurationSec - 0.0005;
+        var segments = options.KeptSegments.Count > 0
+            ? options.KeptSegments
+            : [new TimeRange(options.StartSec, options.EndSec)];
+        var isMultiSegment = segments.Count >= 2;
+        var effStart = segments[0].StartSec;
+        var effEnd = segments[^1].EndSec;
+        var duration = options.ResolveEffectiveDurationSec();
+        var isToEnd = !isMultiSegment && effEnd >= source.DurationSec - 0.0005;
         var effContainer = FormatCompatibility.ResolveEffectiveContainer(options.Container, source.Extension);
 
         // 0. Animated GIF pipeline
         if (effContainer == OutputContainer.Gif)
         {
-            return BuildGifCommand(source, options, duration, isToEnd);
+            return isMultiSegment
+                ? BuildMultiSegmentGifCommand(source, options, segments, duration)
+                : BuildGifCommand(source, options, effStart, effEnd, duration, isToEnd);
         }
 
         // Validate container <-> codec compatibility when explicit codecs chosen
@@ -77,21 +86,43 @@ public static class ExportArgumentBuilder
             throw new InvalidOperationException(compat.WarningMessage ?? "Несовместимая комбинация контейнера и кодеков.");
         }
 
-        // 1. Hybrid Stream Copy video + mix/encode audio
+        // Fail closed even when a caller explicitly requests either copy mode.
+        var hasEffects = options.BlurRegions.Count != 0;
+        if (hasEffects && options.VideoCodec is OutputVideoCodec.StreamCopy or OutputVideoCodec.HybridCopyVideoMixAudio)
+            throw new InvalidOperationException("Для размытия выберите видеокодек с перекодированием.");
+
+        if (isMultiSegment && options.VideoCodec is OutputVideoCodec.StreamCopy or OutputVideoCodec.HybridCopyVideoMixAudio)
+            throw new InvalidOperationException("Для вырезки середины выберите видеокодек с перекодированием.");
+
+        var activeLayers = AudioTrackGraphBuilder.ResolveActiveLayers(source, options);
+        var hasAudioEdits = AudioTrackGraphBuilder.HasAnyFilterEditsForExport(source, options, activeLayers);
+        var hasTimelineAudioEdits = AudioTrackGraphBuilder.HasAnyTimelineAudioEditsForExport(source, options, activeLayers);
+        if (hasAudioEdits && options.VideoCodec == OutputVideoCodec.StreamCopy)
+            throw new InvalidOperationException("Для обрезки или микширования звука выберите видеокодек с перекодированием или «Copy видео + микс аудио».");
+        if (hasTimelineAudioEdits && options.VideoCodec == OutputVideoCodec.HybridCopyVideoMixAudio)
+            throw new InvalidOperationException("Для обрезки краёв аудиодорожек, точечного глушения или внешнего звука выберите видеокодек с перекодированием.");
+
+        // 1. Hybrid Stream Copy video + mix/filter/encode audio
         if (options.VideoCodec == OutputVideoCodec.HybridCopyVideoMixAudio)
         {
-            return BuildHybridCopy(source, options, effContainer, duration, isToEnd);
+            return BuildHybridCopy(source, options, segments, effStart, effContainer, duration, isToEnd);
         }
 
-        // 2. Pure Stream Copy path
+        // 2. Pure Stream Copy path (when no video effects, no middle cuts, and no audio filter edits)
         var wantsStreamCopy = options.VideoCodec == OutputVideoCodec.StreamCopy
                               || (options.VideoCodec == OutputVideoCodec.Auto && !options.OptimizeSize && options.UseStreamCopy);
-        if (wantsStreamCopy)
+        if (wantsStreamCopy && !hasEffects && !isMultiSegment && !hasAudioEdits)
         {
-            return BuildStreamCopy(source, options, effContainer, duration, isToEnd);
+            return BuildStreamCopy(source, options, activeLayers, effStart, effContainer, duration, isToEnd);
         }
 
-        // 3. Full re-encode path: resolve video codec, encoder, resolution, fit mode, FPS, HDR/10-bit
+        // 3. Multi-segment re-encode path (middle cuts with multi-track audio & effects)
+        if (isMultiSegment)
+        {
+            return BuildMultiSegmentReencode(source, options, segments, duration, effContainer, forcedPipeline, capabilities);
+        }
+
+        // 4. Single-segment full re-encode path: resolve video codec, encoder, resolution, fit mode, FPS, HDR/10-bit
         var codecFamily = ResolveCodecFamily(options, effContainer);
         var forceCpu = !options.PreferHardwareEncoding
                        || (options.VideoCodec == OutputVideoCodec.Auto && options.OptimizeSize && options.TargetSizeMB <= 0 && options.Preset == ExportPreset.X264Cpu)
@@ -105,7 +136,7 @@ public static class ExportArgumentBuilder
             ResolveDimensionsAndBitrate(source, options, duration);
 
         var needsOddFix = source.Video.DisplayWidth % 2 != 0 || source.Video.DisplayHeight % 2 != 0;
-        var needsComplexCpuFilter = (needsResize && options.FitMode != ResizeFitMode.Fit)
+        var needsComplexCpuFilter = hasEffects || (needsResize && options.FitMode != ResizeFitMode.Fit)
                                     || options.TargetFps > 0
                                     || source.Video.IsHdr
                                     || source.Video.Is10Bit
@@ -116,7 +147,7 @@ public static class ExportArgumentBuilder
         {
             pipeline = VideoPipelineMode.CpuSoftware;
         }
-        else if (forcedPipeline.HasValue)
+        else if (forcedPipeline.HasValue && !(hasEffects && forcedPipeline == VideoPipelineMode.CudaFull))
         {
             pipeline = forcedPipeline.Value;
         }
@@ -132,6 +163,13 @@ public static class ExportArgumentBuilder
             pipeline = VideoPipelineMode.CpuDecodeHardware;
         }
 
+        var audioPlan = AudioTrackGraphBuilder.BuildForVideoExport(
+            source,
+            options,
+            segments,
+            firstMainInputIndex: 0,
+            allowDirectStreamMapping: true);
+
         var args = new List<string>(64);
 
         // Input hardware accel (must precede -i)
@@ -140,43 +178,61 @@ public static class ExportArgumentBuilder
             args.AddRange(["-threads", "4", "-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]);
         }
 
-        if (options.StartSec > 0.0005)
-            args.AddRange(["-ss", F(options.StartSec)]);
+        if (effStart > 0.0005)
+            args.AddRange(["-ss", F(effStart)]);
 
-        args.AddRange(["-i", options.InputPath]);
-
-        if (!isToEnd)
-            args.AddRange(["-t", F(duration)]);
-        else if (source.HasStreamDurationMismatch && source.Video.DurationSec > 0.05)
-            args.AddRange(["-t", F(Math.Max(0.02, source.Video.DurationSec - options.StartSec))]);
-
-        // Audio mapping & optional amix
-        var activeAudioIndices = ResolveAudioIndices(source, options);
-        var hasAudio = activeAudioIndices.Count > 0;
-        var useAmix = hasAudio && activeAudioIndices.Count > 1;
-
-        if (useAmix)
+        if (audioPlan.ExtraInputs.Count > 0)
         {
-            var inputs = string.Concat(activeAudioIndices.Select(i => $"[0:a:{i}]"));
-            args.AddRange([
-                "-filter_complex",
-                $"{inputs}amix=inputs={activeAudioIndices.Count}:duration=longest:normalize=0[aout]",
-                "-map", "0:v:0",
-                "-map", "[aout]"
-            ]);
+            // When multiple inputs exist, bind -t explicitly to input 0 before -i so it is not parsed as input 1's option
+            if (!isToEnd || (source.HasStreamDurationMismatch && source.Video.DurationSec > 0.05))
+            {
+                var in0Dur = !isToEnd
+                    ? duration
+                    : Math.Max(0.02, source.Video.DurationSec - effStart);
+                args.AddRange(["-t", F(in0Dur)]);
+            }
+            args.AddRange(["-i", options.InputPath]);
+
+            foreach (var ext in audioPlan.ExtraInputs)
+            {
+                if (ext.SeekSec > 0.0005)
+                    args.AddRange(["-ss", F(ext.SeekSec)]);
+                args.AddRange(["-t", F(ext.DurationSec), "-i", ext.FilePath]);
+            }
+
+            if (!isToEnd)
+                args.AddRange(["-t", F(duration)]);
         }
         else
         {
-            args.AddRange(["-map", "0:v:0"]);
-            if (hasAudio)
-                args.AddRange(["-map", $"0:a:{activeAudioIndices[0]}"]);
-            else
-                args.Add("-an");
+            args.AddRange(["-i", options.InputPath]);
+
+            if (!isToEnd)
+                args.AddRange(["-t", F(duration)]);
+            else if (source.HasStreamDurationMismatch && source.Video.DurationSec > 0.05)
+                args.AddRange(["-t", F(Math.Max(0.02, source.Video.DurationSec - effStart))]);
+        }
+
+        var hasAudio = audioPlan.HasAudio;
+        if (audioPlan.UsesFilterGraph)
+        {
+            args.AddRange(["-filter_complex", string.Join(';', audioPlan.FilterStatements)]);
+        }
+
+        args.AddRange(["-map", "0:v:0"]);
+        if (hasAudio)
+        {
+            foreach (var stream in audioPlan.OutputStreams)
+                args.AddRange(["-map", stream.MapTarget]);
+        }
+        else
+        {
+            args.Add("-an");
         }
 
         // Video filter chain (resize / fit / pad / crop / stretch / odd-dim fix / HDR tonemap / FPS)
         var preserve10Bit = ShouldPreserve10Bit(source.Video, options.HdrMode, codecFamily);
-        var vfChain = BuildVideoFilterChain(source.Video, options, pipeline, targetW, targetH, needsResize, needsOddFix, preserve10Bit);
+        var vfChain = BuildVideoFilterChain(source.Video, options, pipeline, targetW, targetH, needsResize, needsOddFix, preserve10Bit, overrideStartSec: effStart, overrideEndSec: effEnd);
         if (!string.IsNullOrEmpty(vfChain))
             args.AddRange(["-vf", vfChain]);
 
@@ -252,10 +308,168 @@ public static class ExportArgumentBuilder
             }
         }
 
-        // Audio encoder arguments
+        // Audio encoder arguments & multi-track stream titles
         if (hasAudio)
         {
-            AppendAudioEncoderArgs(args, options.AudioCodec, effContainer, useAmix, audioKbps);
+            AppendAudioEncoderArgs(args, options.AudioCodec, effContainer, audioPlan.UsesFilterGraph, audioKbps);
+            AppendAudioStreamMetadata(args, options, audioPlan.OutputStreams);
+        }
+
+        if (effContainer is OutputContainer.Mp4 or OutputContainer.Mov)
+            args.AddRange(["-movflags", "+faststart"]);
+
+        args.Add(options.OutputPath);
+
+        var finalLabel = DecorateModeLabel(modeLabel, options, audioPlan);
+
+        return new BuiltExportCommand(
+            Arguments: args,
+            PipelineMode: pipeline,
+            ModeLabel: finalLabel,
+            TargetHeight: targetH,
+            AudioBitrateKbps: hasAudio ? audioKbps * audioPlan.OutputStreams.Count : 0,
+            EstimatedVideoKbps: targetVideoKbps,
+            VideoEncoder: encoder.EncoderName,
+            TargetWidth: targetW);
+    }
+
+    private static BuiltExportCommand BuildMultiSegmentReencode(
+        VideoInfo source,
+        ExportOptions options,
+        IReadOnlyList<TimeRange> segments,
+        double duration,
+        OutputContainer effContainer,
+        VideoPipelineMode? forcedPipeline,
+        HardwareCapabilities? capabilities)
+    {
+        var codecFamily = ResolveCodecFamily(options, effContainer);
+        var forceCpu = !options.PreferHardwareEncoding
+                       || (options.VideoCodec == OutputVideoCodec.Auto && options.OptimizeSize && options.TargetSizeMB <= 0 && options.Preset == ExportPreset.X264Cpu)
+                       || codecFamily is VideoCodecFamily.Vp9 or VideoCodecFamily.ProRes
+                       || forcedPipeline == VideoPipelineMode.CpuSoftware;
+
+        var effectiveCaps = capabilities ?? HardwareCapabilitiesService.Cached ?? AssumeNvencCapabilities();
+        var encoder = effectiveCaps.ResolveBestEncoder(codecFamily, preferHardware: !forceCpu);
+        var pipeline = (forceCpu || !encoder.IsHardware)
+            ? VideoPipelineMode.CpuSoftware
+            : VideoPipelineMode.CpuDecodeHardware;
+
+        var (targetW, targetH, needsResize, targetVideoKbps, audioKbps) =
+            ResolveDimensionsAndBitrate(source, options, duration);
+        var needsOddFix = source.Video.DisplayWidth % 2 != 0 || source.Video.DisplayHeight % 2 != 0;
+        var preserve10Bit = ShouldPreserve10Bit(source.Video, options.HdrMode, codecFamily);
+        var targetFps = options.TargetFps > 0
+            ? Math.Clamp(options.TargetFps, 10, 120)
+            : (int)Math.Clamp(Math.Round(source.Video.Fps > 1 ? source.Video.Fps : 30.0), 15, 240);
+
+        var audioPlan = AudioTrackGraphBuilder.BuildForVideoExport(
+            source,
+            options,
+            segments,
+            firstMainInputIndex: 0,
+            allowDirectStreamMapping: false,
+            prefix: "msaud");
+
+        var args = new List<string>(64);
+        foreach (var seg in segments)
+        {
+            var segDur = Math.Max(0.02, seg.EndSec - seg.StartSec);
+            if (seg.StartSec > 0.0005)
+                args.AddRange(["-ss", F(seg.StartSec)]);
+            args.AddRange(["-t", F(segDur), "-i", options.InputPath]);
+        }
+
+        foreach (var ext in audioPlan.ExtraInputs)
+        {
+            if (ext.SeekSec > 0.0005)
+                args.AddRange(["-ss", F(ext.SeekSec)]);
+            args.AddRange(["-t", F(ext.DurationSec), "-i", ext.FilePath]);
+        }
+
+        var filters = new List<string>(segments.Count + audioPlan.FilterStatements.Count + 2);
+        var segPixFmt = codecFamily == VideoCodecFamily.ProRes
+            ? "yuv422p10le"
+            : preserve10Bit
+                ? (encoder.Vendor == GpuVendor.Nvidia ? "p010le" : "yuv420p10le")
+                : "yuv420p";
+
+        for (var s = 0; s < segments.Count; s++)
+        {
+            var seg = segments[s];
+            var segDur = Math.Max(0.02, seg.EndSec - seg.StartSec);
+            var segVf = BuildVideoFilterChain(
+                source.Video,
+                options,
+                VideoPipelineMode.CpuSoftware,
+                targetW,
+                targetH,
+                needsResize,
+                needsOddFix,
+                preserve10Bit,
+                overrideStartSec: seg.StartSec,
+                overrideEndSec: seg.EndSec,
+                blurPrefix: $"s{s}blur");
+            var vfPrefix = string.IsNullOrEmpty(segVf) ? "" : segVf + ",";
+            filters.Add($"[{s}:v:0]{vfPrefix}fps={targetFps},setsar=1,format={segPixFmt},trim=0:{F(segDur)},setpts=PTS-STARTPTS[vseg{s}]");
+        }
+
+        var concatVideoInputs = string.Concat(Enumerable.Range(0, segments.Count).Select(i => $"[vseg{i}]"));
+        filters.Add($"{concatVideoInputs}concat=n={segments.Count}:v=1:a=0[vout]");
+        filters.AddRange(audioPlan.FilterStatements);
+
+        args.AddRange(["-filter_complex", string.Join(';', filters), "-map", "[vout]"]);
+        if (audioPlan.HasAudio)
+        {
+            foreach (var stream in audioPlan.OutputStreams)
+                args.AddRange(["-map", stream.MapTarget]);
+        }
+        else
+        {
+            args.Add("-an");
+        }
+
+        string modeLabel;
+        if (codecFamily == VideoCodecFamily.ProRes)
+        {
+            modeLabel = $"Склейка {segments.Count} ч. · ProRes 422";
+            args.AddRange(["-c:v", "prores_ks", "-profile:v", "2", "-vendor", "apl0", "-pix_fmt", "yuv422p10le"]);
+            targetVideoKbps = 45000;
+            audioKbps = 256;
+        }
+        else if (codecFamily == VideoCodecFamily.Vp9)
+        {
+            modeLabel = $"Склейка {segments.Count} ч. · VP9";
+            if (options.OptimizeSize && options.TargetSizeMB > 0)
+                args.AddRange(["-c:v", "libvpx-vp9", "-b:v", $"{targetVideoKbps}k", "-deadline", "good", "-cpu-used", "3", "-row-mt", "1"]);
+            else
+                args.AddRange(["-c:v", "libvpx-vp9", "-crf", "31", "-b:v", "0", "-deadline", "good", "-cpu-used", "3", "-row-mt", "1"]);
+            args.AddRange(["-pix_fmt", segPixFmt]);
+        }
+        else if (options.OptimizeSize && options.TargetSizeMB > 0)
+        {
+            modeLabel = $"Склейка {segments.Count} ч. под {options.TargetSizeMB:0.#} МБ ({FormatEncoderShort(encoder)})";
+            AppendTargetSizeEncoderArgs(args, encoder, targetVideoKbps);
+            args.AddRange(["-pix_fmt", segPixFmt]);
+        }
+        else if (!options.OptimizeSize)
+        {
+            modeLabel = $"Склейка {segments.Count} ч. HQ ({FormatEncoderShort(encoder)})";
+            AppendHighQualityArgs(args, encoder);
+            args.AddRange(["-pix_fmt", segPixFmt]);
+            targetVideoKbps = 12000;
+            audioKbps = 160;
+        }
+        else
+        {
+            (var baseLbl, targetVideoKbps, audioKbps) = AppendPresetEncoderArgs(args, options.Preset, codecFamily, encoder);
+            modeLabel = $"Склейка {segments.Count} ч. · {baseLbl}";
+            args.AddRange(["-pix_fmt", segPixFmt]);
+        }
+
+        if (audioPlan.HasAudio)
+        {
+            AppendAudioEncoderArgs(args, options.AudioCodec, effContainer, isFiltered: true, audioKbps);
+            AppendAudioStreamMetadata(args, options, audioPlan.OutputStreams);
         }
 
         if (effContainer is OutputContainer.Mp4 or OutputContainer.Mov)
@@ -266,67 +480,140 @@ public static class ExportArgumentBuilder
         return new BuiltExportCommand(
             Arguments: args,
             PipelineMode: pipeline,
-            ModeLabel: modeLabel,
+            ModeLabel: DecorateModeLabel(modeLabel, options, audioPlan),
             TargetHeight: targetH,
-            AudioBitrateKbps: hasAudio ? audioKbps : 0,
+            AudioBitrateKbps: audioPlan.HasAudio ? audioKbps * audioPlan.OutputStreams.Count : 0,
             EstimatedVideoKbps: targetVideoKbps,
             VideoEncoder: encoder.EncoderName,
+            TargetWidth: targetW);
+    }
+
+    private static BuiltExportCommand BuildMultiSegmentGifCommand(
+        VideoInfo source,
+        ExportOptions options,
+        IReadOnlyList<TimeRange> segments,
+        double duration)
+    {
+        var fps = options.TargetFps > 0 ? Math.Clamp(options.TargetFps, 5, 30) : 15;
+        var presetDims = FormatCompatibility.GetPresetDimensions(options.ResolutionPreset, options.CustomWidth, options.CustomHeight);
+        var targetW = presetDims?.Width ?? Math.Min(640, source.Video.DisplayWidth);
+        var targetH = presetDims?.Height ?? -1;
+        var scalePart = targetH > 0
+            ? $"scale={targetW}:{targetH}:force_original_aspect_ratio=decrease:flags=lanczos"
+            : $"scale={targetW}:-1:flags=lanczos";
+
+        var args = new List<string>(32);
+        var filters = new List<string>(segments.Count + 2);
+        for (var s = 0; s < segments.Count; s++)
+        {
+            var seg = segments[s];
+            var segDur = Math.Max(0.02, seg.EndSec - seg.StartSec);
+            if (seg.StartSec > 0.0005)
+                args.AddRange(["-ss", F(seg.StartSec)]);
+            args.AddRange(["-t", F(segDur), "-i", options.InputPath]);
+
+            var effects = BlurFilter.Build(options.BlurRegions, source.Video, seg.StartSec, seg.EndSec, $"gif{s}_");
+            if (effects.Length > 0) effects += ",";
+            filters.Add($"[{s}:v:0]{effects}fps={fps},{scalePart},setsar=1,trim=0:{F(segDur)},setpts=PTS-STARTPTS[gv{s}]");
+        }
+
+        var concatIn = string.Concat(Enumerable.Range(0, segments.Count).Select(i => $"[gv{i}]"));
+        filters.Add($"{concatIn}concat=n={segments.Count}:v=1:a=0,split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3[vout]");
+
+        args.AddRange([
+            "-filter_complex", string.Join(';', filters),
+            "-map", "[vout]",
+            "-an",
+            "-loop", "0",
+            options.OutputPath
+        ]);
+
+        return new BuiltExportCommand(
+            Arguments: args,
+            PipelineMode: VideoPipelineMode.GifPalette,
+            ModeLabel: $"GIF ({segments.Count} ч., {fps} fps)",
+            TargetHeight: targetH > 0 ? targetH : source.Video.DisplayHeight,
+            AudioBitrateKbps: 0,
+            EstimatedVideoKbps: 2500,
+            VideoEncoder: "gif",
             TargetWidth: targetW);
     }
 
     private static BuiltExportCommand BuildHybridCopy(
         VideoInfo source,
         ExportOptions options,
+        IReadOnlyList<TimeRange> segments,
+        double effStart,
         OutputContainer effContainer,
         double duration,
         bool isToEnd)
     {
-        var args = new List<string>(36);
-        if (options.StartSec > 0.0005)
+        var audioPlan = AudioTrackGraphBuilder.BuildForVideoExport(
+            source,
+            options,
+            segments,
+            firstMainInputIndex: 0,
+            allowDirectStreamMapping: true,
+            isHybridKeyframeCopy: true);
+
+        var args = new List<string>(44);
+        if (effStart > 0.0005)
         {
             // Keep copied video and mixed audio aligned to the same input keyframe
             // so audio never starts seconds after the first copied video frame.
             args.Add("-noaccurate_seek");
-            args.AddRange(["-ss", F(options.StartSec)]);
+            args.AddRange(["-ss", F(effStart)]);
         }
 
-        args.AddRange(["-i", options.InputPath]);
-
-        if (!isToEnd)
-            args.AddRange(["-t", F(duration)]);
-
-        var activeAudio = ResolveAudioIndices(source, options);
-        var hasAudio = activeAudio.Count > 0;
-        var useAmix = hasAudio && activeAudio.Count > 1;
-
-        if (useAmix)
+        if (audioPlan.ExtraInputs.Count > 0)
         {
-            var inputs = string.Concat(activeAudio.Select(i => $"[0:a:{i}]"));
-            args.AddRange([
-                "-filter_complex",
-                $"{inputs}amix=inputs={activeAudio.Count}:duration=longest:normalize=0[aout]",
-                "-map", "0:v:0",
-                "-map", "[aout]"
-            ]);
+            if (!isToEnd)
+                args.AddRange(["-t", F(duration)]);
+            args.AddRange(["-i", options.InputPath]);
+
+            foreach (var ext in audioPlan.ExtraInputs)
+            {
+                if (ext.SeekSec > 0.0005)
+                    args.AddRange(["-ss", F(ext.SeekSec)]);
+                args.AddRange(["-t", F(ext.DurationSec), "-i", ext.FilePath]);
+            }
+
+            if (!isToEnd)
+                args.AddRange(["-t", F(duration)]);
         }
         else
         {
-            args.AddRange(["-map", "0:v:0"]);
-            if (hasAudio)
-                args.AddRange(["-map", $"0:a:{activeAudio[0]}"]);
-            else
-                args.Add("-an");
+            args.AddRange(["-i", options.InputPath]);
+            if (!isToEnd)
+                args.AddRange(["-t", F(duration)]);
+        }
+
+        if (audioPlan.UsesFilterGraph)
+        {
+            args.AddRange(["-filter_complex", string.Join(';', audioPlan.FilterStatements)]);
+        }
+
+        args.AddRange(["-map", "0:v:0"]);
+        if (audioPlan.HasAudio)
+        {
+            foreach (var stream in audioPlan.OutputStreams)
+                args.AddRange(["-map", stream.MapTarget]);
+        }
+        else
+        {
+            args.Add("-an");
         }
 
         args.AddRange(["-c:v", "copy", "-avoid_negative_ts", "make_zero"]);
 
         const int audioKbps = 160;
-        if (hasAudio)
+        if (audioPlan.HasAudio)
         {
-            var resolvedAudio = options.AudioCodec == OutputAudioCodec.Copy && useAmix
+            var resolvedAudio = options.AudioCodec == OutputAudioCodec.Copy && audioPlan.UsesFilterGraph
                 ? FormatCompatibility.GetDefaultAudioCodecForContainer(effContainer)
                 : options.AudioCodec;
-            AppendAudioEncoderArgs(args, resolvedAudio, effContainer, useAmix, audioKbps);
+            AppendAudioEncoderArgs(args, resolvedAudio, effContainer, audioPlan.UsesFilterGraph, audioKbps);
+            AppendAudioStreamMetadata(args, options, audioPlan.OutputStreams);
         }
 
         if (effContainer is OutputContainer.Mp4 or OutputContainer.Mov)
@@ -334,12 +621,16 @@ public static class ExportArgumentBuilder
 
         args.Add(options.OutputPath);
 
+        var hybridLabel = audioPlan.OutputStreams.Count > 1
+            ? $"Copy видео + {audioPlan.OutputStreams.Count} аудиодорожки"
+            : "Copy видео + микс аудио";
+
         return new BuiltExportCommand(
             Arguments: args,
             PipelineMode: VideoPipelineMode.HybridCopy,
-            ModeLabel: "Copy видео + микс аудио",
+            ModeLabel: hybridLabel,
             TargetHeight: source.Video.DisplayHeight,
-            AudioBitrateKbps: hasAudio ? audioKbps : 0,
+            AudioBitrateKbps: audioPlan.HasAudio ? audioKbps * audioPlan.OutputStreams.Count : 0,
             EstimatedVideoKbps: (int)Math.Round(source.BitrateMbps * 1000),
             VideoEncoder: "copy",
             TargetWidth: source.Video.DisplayWidth);
@@ -348,6 +639,8 @@ public static class ExportArgumentBuilder
     private static BuiltExportCommand BuildGifCommand(
         VideoInfo source,
         ExportOptions options,
+        double effStart,
+        double effEnd,
         double duration,
         bool isToEnd)
     {
@@ -360,11 +653,13 @@ public static class ExportArgumentBuilder
             ? $"scale={targetW}:{targetH}:force_original_aspect_ratio=decrease:flags=lanczos"
             : $"scale={targetW}:-1:flags=lanczos";
 
-        var filterComplex = $"[0:v]fps={fps},{scalePart},split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3[vout]";
+        var effects = BlurFilter.Build(options.BlurRegions, source.Video, effStart, effEnd);
+        if (effects.Length > 0) effects += ",";
+        var filterComplex = $"[0:v]{effects}fps={fps},{scalePart},split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3[vout]";
 
         var args = new List<string>(24);
-        if (options.StartSec > 0.0005)
-            args.AddRange(["-ss", F(options.StartSec)]);
+        if (effStart > 0.0005)
+            args.AddRange(["-ss", F(effStart)]);
 
         args.AddRange(["-i", options.InputPath]);
 
@@ -393,13 +688,15 @@ public static class ExportArgumentBuilder
     private static BuiltExportCommand BuildStreamCopy(
         VideoInfo source,
         ExportOptions options,
+        IReadOnlyList<AudioTrackLayer> activeLayers,
+        double effStart,
         OutputContainer effContainer,
         double duration,
         bool isToEnd)
     {
         var args = new List<string>(24);
-        if (options.StartSec > 0.0005)
-            args.AddRange(["-ss", F(options.StartSec)]);
+        if (effStart > 0.0005)
+            args.AddRange(["-ss", F(effStart)]);
 
         args.AddRange(["-i", options.InputPath]);
 
@@ -407,14 +704,14 @@ public static class ExportArgumentBuilder
             args.AddRange(["-t", F(duration)]);
 
         args.AddRange(["-map", "0:v:0"]);
-        var activeAudio = ResolveAudioIndices(source, options);
-        if (activeAudio.Count == 0)
+        var sourceIndices = activeLayers.Where(l => !l.IsExternal).Select(l => l.SourceAudioIndex).ToList();
+        if (sourceIndices.Count == 0)
         {
             args.Add("-an");
         }
         else
         {
-            foreach (var idx in activeAudio)
+            foreach (var idx in sourceIndices)
                 args.AddRange(["-map", $"0:a:{idx}"]);
         }
 
@@ -468,7 +765,10 @@ public static class ExportArgumentBuilder
         int targetH,
         bool needsResize,
         bool needsOddFix,
-        bool preserve10Bit)
+        bool preserve10Bit,
+        double? overrideStartSec = null,
+        double? overrideEndSec = null,
+        string blurPrefix = "blur")
     {
         var filters = new List<string>(4);
 
@@ -479,10 +779,19 @@ public static class ExportArgumentBuilder
             return string.Join(',', filters);
         }
 
-        // HDR -> SDR tonemapping if source is HDR and we are NOT preserving 10-bit
+        var effStart = overrideStartSec ?? options.StartSec;
+        var effEnd = overrideEndSec ?? options.EndSec;
+        var effects = BlurFilter.Build(options.BlurRegions, video, effStart, effEnd, blurPrefix);
+        if (effects.Length > 0) filters.Add(effects);
+
+        // HDR -> SDR tonemapping if source is HDR and we are NOT preserving 10-bit.
+        // Prepend setparams so partial-VUI containers and upstream split/overlay filters never leave zscale without transfer/matrix metadata.
         if (video.IsHdr && !preserve10Bit)
         {
-            filters.Add("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p");
+            var trc = video.ColorTransfer.Equals("arib-std-b67", StringComparison.OrdinalIgnoreCase) ? "arib-std-b67" : "smpte2084";
+            var prim = video.ColorPrimaries.Equals("bt2020", StringComparison.OrdinalIgnoreCase) ? "bt2020" : "bt2020";
+            var csp = video.ColorSpace.Equals("bt2020c", StringComparison.OrdinalIgnoreCase) ? "bt2020c" : "bt2020nc";
+            filters.Add($"setparams=color_primaries={prim}:color_trc={trc}:colorspace={csp},zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p");
         }
 
         if (needsResize)
@@ -545,15 +854,15 @@ public static class ExportArgumentBuilder
         List<string> args,
         OutputAudioCodec audioCodec,
         OutputContainer effContainer,
-        bool isMixed,
+        bool isFiltered,
         int audioKbps)
     {
         var effectiveAudio = audioCodec == OutputAudioCodec.Auto
             ? FormatCompatibility.GetDefaultAudioCodecForContainer(effContainer)
             : audioCodec;
 
-        // Cannot stream-copy audio if multiple tracks are mixed via amix
-        if (effectiveAudio == OutputAudioCodec.Copy && isMixed)
+        // Cannot stream-copy audio if audio streams pass through filter_complex
+        if (effectiveAudio == OutputAudioCodec.Copy && isFiltered)
             effectiveAudio = FormatCompatibility.GetDefaultAudioCodecForContainer(effContainer);
 
         var channels = audioKbps <= 48 ? "1" : "2";
@@ -576,6 +885,39 @@ public static class ExportArgumentBuilder
                 args.AddRange(["-c:a", "aac", "-b:a", $"{Math.Max(32, audioKbps)}k", "-ac", channels]);
                 break;
         }
+    }
+
+    private static void AppendAudioStreamMetadata(
+        List<string> args,
+        ExportOptions options,
+        IReadOnlyList<AudioOutputStreamSpec> streams)
+    {
+        if (streams.Count <= 1 && (options.AudioTracks.Count == 0 || options.AudioLayout != AudioOutputLayout.PreserveSeparateTracks))
+            return;
+
+        for (var i = 0; i < streams.Count; i++)
+        {
+            var title = streams[i].MetadataTitle;
+            if (!string.IsNullOrWhiteSpace(title))
+                args.AddRange([$" -metadata:s:a:{i}".Trim(), $"title={title}"]);
+
+            if (streams.Count > 1)
+                args.AddRange([$" -disposition:a:{i}".Trim(), i == 0 ? "default" : "0"]);
+        }
+    }
+
+    private static string DecorateModeLabel(string baseLabel, ExportOptions options, AudioGraphPlan audioPlan)
+    {
+        var label = options.BlurRegions.Count != 0
+            ? $"{baseLabel} · размытие ({options.BlurRegions.Count})"
+            : baseLabel;
+
+        if (audioPlan.OutputStreams.Count > 1)
+            label += $" · {audioPlan.OutputStreams.Count} дор.";
+        else if (audioPlan.ExtraInputs.Count > 0)
+            label += $" · +{audioPlan.ExtraInputs.Count} звук";
+
+        return label;
     }
 
     private static HardwareCapabilities AssumeNvencCapabilities() => new(
@@ -623,27 +965,30 @@ public static class ExportArgumentBuilder
 
     public static TargetSizeAssessment AssessTargetSize(VideoInfo source, ExportOptions options)
     {
-        var durationSec = Math.Max(0.5, options.EndSec - options.StartSec);
-        var hasAudio = ResolveAudioIndices(source, options).Count > 0;
+        var durationSec = Math.Max(0.5, options.ResolveEffectiveDurationSec());
+        var outAudioStreams = AudioTrackGraphBuilder.EstimateOutputAudioStreamCount(source, options);
+        var hasAudio = outAudioStreams > 0;
         var totalBudgetKbps = (int)Math.Floor(((options.TargetSizeMB * 0.92) * 8192.0) / durationSec);
 
-        int audioKbps;
+        int perStreamAudioKbps;
+        var perTrackReferenceBudget = hasAudio ? totalBudgetKbps / Math.Max(1, outAudioStreams) : 0;
         if (!hasAudio)
-            audioKbps = 0;
-        else if (totalBudgetKbps < 180)
-            audioKbps = 32;
-        else if (totalBudgetKbps < 320)
-            audioKbps = 48;
-        else if (totalBudgetKbps < 550)
-            audioKbps = 64;
-        else if (totalBudgetKbps < 900)
-            audioKbps = 96;
+            perStreamAudioKbps = 0;
+        else if (perTrackReferenceBudget < 180)
+            perStreamAudioKbps = 32;
+        else if (perTrackReferenceBudget < 320)
+            perStreamAudioKbps = 48;
+        else if (perTrackReferenceBudget < 550)
+            perStreamAudioKbps = 64;
+        else if (perTrackReferenceBudget < 900)
+            perStreamAudioKbps = 96;
         else
-            audioKbps = 128;
+            perStreamAudioKbps = 128;
 
-        var rawVideoKbps = totalBudgetKbps - audioKbps;
+        var totalAudioKbps = perStreamAudioKbps * outAudioStreams;
+        var rawVideoKbps = totalBudgetKbps - totalAudioKbps;
         var isReachable = rawVideoKbps >= MinFeasibleVideoKbps;
-        var minAudioForFloor = hasAudio ? 32 : 0;
+        var minAudioForFloor = hasAudio ? 32 * outAudioStreams : 0;
         var minReachableMB = Math.Round(((MinFeasibleVideoKbps + minAudioForFloor) * durationSec) / (0.92 * 8192.0), 2);
         var effectiveVideoKbps = options.TargetVideoBitrateOverrideKbps > 0
             ? Math.Max(MinFeasibleVideoKbps, options.TargetVideoBitrateOverrideKbps)
@@ -653,7 +998,7 @@ public static class ExportArgumentBuilder
             IsReachable: isReachable,
             MinimumReachableMB: Math.Max(0.1, minReachableMB),
             TargetVideoKbps: effectiveVideoKbps,
-            AudioKbps: audioKbps,
+            AudioKbps: perStreamAudioKbps,
             TotalBudgetKbps: Math.Max(MinFeasibleVideoKbps, totalBudgetKbps));
     }
 
@@ -684,24 +1029,42 @@ public static class ExportArgumentBuilder
         if (options.OptimizeSize && options.TargetSizeMB > 0)
         {
             var totalKbps = ((options.TargetSizeMB * 0.92) * 8192.0) / Math.Max(durationSec, 0.5);
-            var wantsAudio = options.AudioMode != AudioExportMode.Mute &&
-                             !(options.AudioMode == AudioExportMode.SelectedTracks && options.SelectedAudioIndices.Count == 0);
-            if (!wantsAudio)
+            int outAudioStreams;
+            if (options.AudioMode == AudioExportMode.Mute)
+            {
+                outAudioStreams = 0;
+            }
+            else if (options.AudioTracks.Count > 0)
+            {
+                var activeCount = AudioTrackGraphBuilder.ResolveActiveLayersFromList(options.AudioTracks, int.MaxValue).Count;
+                outAudioStreams = activeCount == 0
+                    ? 0
+                    : options.AudioLayout == AudioOutputLayout.PreserveSeparateTracks ? activeCount : 1;
+            }
+            else
+            {
+                var wantsAudio = !(options.AudioMode == AudioExportMode.SelectedTracks && options.SelectedAudioIndices.Count == 0);
+                outAudioStreams = wantsAudio ? 1 : 0;
+            }
+
+            var perTrackRef = outAudioStreams > 0 ? totalKbps / outAudioStreams : 0;
+            if (outAudioStreams == 0)
                 audioKbps = 0;
-            else if (totalKbps < 180)
+            else if (perTrackRef < 180)
                 audioKbps = 32;
-            else if (totalKbps < 320)
+            else if (perTrackRef < 320)
                 audioKbps = 48;
-            else if (totalKbps < 550)
+            else if (perTrackRef < 550)
                 audioKbps = 64;
-            else if (totalKbps < 900)
+            else if (perTrackRef < 900)
                 audioKbps = 96;
             else
                 audioKbps = 128;
 
+            var totalAudioKbps = audioKbps * outAudioStreams;
             targetVideoKbps = options.TargetVideoBitrateOverrideKbps > 0
                 ? Math.Max(MinFeasibleVideoKbps, options.TargetVideoBitrateOverrideKbps)
-                : Math.Max(MinFeasibleVideoKbps, (int)Math.Floor(totalKbps - audioKbps));
+                : Math.Max(MinFeasibleVideoKbps, (int)Math.Floor(totalKbps - totalAudioKbps));
 
             if (options.ResolutionPreset == ResolutionPreset.Original)
             {

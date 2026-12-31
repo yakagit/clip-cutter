@@ -139,7 +139,7 @@ public sealed partial class MergeClipEntryViewModel : ObservableObject
 
     private void Validate() => TryResolveRange(out _, out _, out _);
 
-    public MergeClipItem ToModel()
+    public MergeClipItem ToModel(IReadOnlyList<BlurRegion>? regions = null)
     {
         if (!TryResolveRange(out var start, out var end, out var err))
             throw new InvalidOperationException(err ?? $"Некорректный диапазон для {FileName}.");
@@ -147,6 +147,7 @@ public sealed partial class MergeClipEntryViewModel : ObservableObject
         return new MergeClipItem
         {
             FilePath = FilePath,
+            BlurRegions = regions ?? [],
             StartSec = start,
             EndSec = end,
             MuteAudio = MuteAudio
@@ -196,7 +197,7 @@ public sealed partial class OverlayLayerViewModel : ObservableObject
     partial void OnSelectedPositionChanged(ChoiceOption<OverlayPositionPreset> value) =>
         OnPropertyChanged(nameof(IsCustomPosition));
 
-    public OverlayClipItem ToModel()
+    public OverlayClipItem ToModel(IReadOnlyList<BlurRegion>? regions = null)
     {
         var tlStart = Timecode.TryParse(TimelineStartText, out var parsedTlStart) ? Math.Max(0, parsedTlStart) : 0;
         double? tlEnd = !string.IsNullOrWhiteSpace(TimelineEndText) && Timecode.TryParse(TimelineEndText, out var parsedTlEnd) && parsedTlEnd > 0
@@ -210,6 +211,7 @@ public sealed partial class OverlayLayerViewModel : ObservableObject
         return new OverlayClipItem
         {
             FilePath = FilePath,
+            BlurRegions = regions ?? [],
             SourceStartSec = srcStart,
             SourceEndSec = srcEnd,
             TimelineStartSec = tlStart,
@@ -359,6 +361,11 @@ public sealed partial class ComposeViewModel : ObservableObject
         ? MergeClips.Count >= 2 && !HasMergeValidationError
         : PipBaseVideo is not null && OverlayLayers.Count >= 1);
 
+    private readonly IReadOnlyList<BlurRegion> _editorRegions;
+
+    private IReadOnlyList<BlurRegion> EffectsFor(string path) =>
+        string.Equals(_editorVideo?.FilePath, path, StringComparison.OrdinalIgnoreCase) ? _editorRegions : [];
+
     public event Action<ExportResult>? ExportCompleted;
 
     public ComposeViewModel(
@@ -366,13 +373,14 @@ public sealed partial class ComposeViewModel : ObservableObject
         bool preferHardware,
         VideoInfo? currentEditorVideo,
         double editorInSec,
-        double editorOutSec)
+        double editorOutSec, IReadOnlyList<BlurRegion>? regions = null)
     {
         OutputDirectory = string.IsNullOrWhiteSpace(outputDirectory)
             ? RecentClipsService.GetDefaultOutputFolder()
             : outputDirectory;
         _preferHardware = preferHardware;
         _editorVideo = currentEditorVideo;
+        _editorRegions = regions ?? [];
         _editorInSec = editorInSec;
         _editorOutSec = editorOutSec;
 
@@ -632,7 +640,7 @@ public sealed partial class ComposeViewModel : ObservableObject
 
         var options = new MergeOptions
         {
-            Clips = MergeClips.Select(c => c.ToModel()).ToList(),
+            Clips = MergeClips.Select(c => c.ToModel(EffectsFor(c.FilePath))).ToList(),
             OutputPath = outPath,
             PreferFastConcat = PreferFastConcat,
             Transition = SelectedTransition.Value,
@@ -676,11 +684,12 @@ public sealed partial class ComposeViewModel : ObservableObject
         var options = new PipOptions
         {
             BaseVideoPath = PipBaseVideo.FilePath,
+            BlurRegions = EffectsFor(PipBaseVideo.FilePath),
             BaseStartSec = baseStart,
             BaseEndSec = baseEnd,
             MuteBaseAudio = PipMuteBaseAudio,
             BaseAudioVolume = Math.Clamp(PipBaseAudioVolumePercent / 100.0, 0.0, 2.0),
-            Overlays = OverlayLayers.Select(o => o.ToModel()).ToList(),
+            Overlays = OverlayLayers.Select(o => o.ToModel(EffectsFor(o.FilePath))).ToList(),
             OutputPath = outPath,
             Container = SelectedContainer.Value,
             VideoCodec = SelectedVideoCodec.Value,
@@ -764,7 +773,7 @@ public sealed partial class ComposeViewModel : ObservableObject
         }
 
         HasMergeValidationError = false;
-        var pairs = MergeClips.Select(c => (c.ToModel(), c.Info)).ToList();
+        var pairs = MergeClips.Select(c => (c.ToModel(EffectsFor(c.FilePath)), c.Info)).ToList();
         var dummyOptions = new MergeOptions
         {
             Clips = pairs.Select(p => p.Item1).ToList(),

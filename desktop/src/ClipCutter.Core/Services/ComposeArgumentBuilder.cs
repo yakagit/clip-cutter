@@ -33,7 +33,7 @@ public static class ComposeArgumentBuilder
         MergeOptions options)
     {
         if (clips.Count < 2) return false;
-        if (!options.PreferFastConcat) return false;
+        if (!options.PreferFastConcat || clips.Any(c => c.Item.BlurRegions.Count > 0)) return false;
         if (options.Transition != MergeTransitionType.None) return false;
         if (options.ResolutionPreset != ResolutionPreset.Original) return false;
         if (options.TargetFps > 0) return false;
@@ -266,6 +266,9 @@ public static class ComposeArgumentBuilder
         {
             var (item, info) = clips[i];
             var scaleExpr = BuildCanvasScaleFilter(targetW, targetH, options.FitMode);
+            var start = item.ResolveEffectiveStart(info.EffectiveVideoDurationSec);
+            var effects = BlurFilter.Build(item.BlurRegions, info.Video, start, start + durs[i], $"merge{i}_");
+            if (effects.Length > 0) scaleExpr = effects + "," + scaleExpr;
             filters.Add($"[{i}:v:0]{scaleExpr},fps={targetFps},setsar=1,format=yuv420p,trim=0:{F(durs[i])},setpts=PTS-STARTPTS[v{i}]");
 
             if (hasAnyAudio)
@@ -401,7 +404,7 @@ public static class ComposeArgumentBuilder
         var (targetW, targetH) = ResolvePipCanvas(baseInfo.Video, options);
 
         var args = new List<string>(64);
-        if (baseStart > 0.01)
+        if (baseStart > 0.0005)
             args.AddRange(["-ss", F(baseStart)]);
         args.AddRange(["-t", F(baseDur), "-i", options.BaseVideoPath]);
 
@@ -425,7 +428,7 @@ public static class ComposeArgumentBuilder
 
             overlayTimings.Add((tlStart, tlEnd, activeDur));
 
-            if (ovSrcStart > 0.01)
+            if (ovSrcStart > 0.0005)
                 args.AddRange(["-ss", F(ovSrcStart)]);
             args.AddRange(["-t", F(activeDur), "-i", ov.FilePath]);
         }
@@ -437,6 +440,8 @@ public static class ComposeArgumentBuilder
                               || baseInfo.Video.DisplayWidth % 2 != 0
                               || baseInfo.Video.DisplayHeight % 2 != 0;
         var baseVfParts = new List<string>();
+        var baseEffects = BlurFilter.Build(options.BlurRegions, baseInfo.Video, baseStart, baseEnd);
+        if (baseEffects.Length > 0) baseVfParts.Add(baseEffects);
         if (needsBaseResize)
             baseVfParts.Add(BuildCanvasScaleFilter(targetW, targetH, options.FitMode));
         if (options.TargetFps > 0)
@@ -450,7 +455,7 @@ public static class ComposeArgumentBuilder
         for (var i = 0; i < overlays.Count; i++)
         {
             var inputIdx = i + 1;
-            var (ov, _) = overlays[i];
+            var (ov, ovInfo) = overlays[i];
             var (tlStart, tlEnd, _) = overlayTimings[i];
 
             var scalePct = Math.Clamp(ov.ScalePercent, 5.0, 100.0);
@@ -461,6 +466,10 @@ public static class ComposeArgumentBuilder
                 $"scale={ovW}:-2:flags=lanczos",
                 "setsar=1"
             };
+
+            var start = Math.Clamp(ov.SourceStartSec, 0, Math.Max(0, ovInfo.DurationSec - 0.05));
+            var effects = BlurFilter.Build(ov.BlurRegions, ovInfo.Video, start, start + overlayTimings[i].ActiveDur, $"pip{i}_");
+            if (effects.Length > 0) ovParts.Insert(0, effects);
 
             var opacity = Math.Clamp(ov.Opacity, 0.05, 1.0);
             if (opacity < 0.99)

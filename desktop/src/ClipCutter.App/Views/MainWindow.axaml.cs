@@ -21,6 +21,14 @@ public partial class MainWindow : Window
         Timeline.ScrubRequested += (sec, isFinal) => Vm?.HandleScrub(sec, isFinal);
         Timeline.InChanged += sec => Vm?.HandleInChanged(sec);
         Timeline.OutChanged += sec => Vm?.HandleOutChanged(sec);
+        Timeline.SelectedTrackChanged += id => Vm?.SelectAudioTrack(id);
+        Timeline.TrackMuteToggled += id => Vm?.ToggleTrackMute(id);
+        Timeline.TrackSoloToggled += id => Vm?.ToggleTrackSolo(id);
+        Timeline.TrackRemoveOrResetRequested += id => Vm?.RemoveOrResetAudioTrack(id);
+        Timeline.TrackVolumeDeltaRequested += (id, delta) => Vm?.AdjustTrackVolumeDelta(id, delta);
+        Timeline.TrackTimingChanged += (id, sStart, sEnd, tlStart, isFinal) => Vm?.HandleTrackTimingChanged(id, sStart, sEnd, tlStart, isFinal);
+        Timeline.TrackMuteRangeAdded += (id, s1, s2) => Vm?.AddMuteRangeToTrack(id, s1, s2);
+        Timeline.TrackMuteRangeRemovedAt += (id, sec) => Vm?.RemoveMuteRangeFromTrackAt(id, sec);
 
         AddHandler(DragDrop.DropEvent, OnDrop);
         AddHandler(DragDrop.DragOverEvent, OnDragOver);
@@ -120,6 +128,17 @@ public partial class MainWindow : Window
 
     private void OnAppShutdownRequested() => Close();
 
+    private void OnEditBlurClick(object? sender, RoutedEventArgs e) =>
+        RunSafeAsync(async () =>
+        {
+            if (Vm is not { CanEditBlur: true, CurrentVideo: { } source } vm) return;
+            if (!FfmpegLocator.Locate().HasFfmpegPair && !await HandleFfmpegRecoveryAsync(null)) return;
+            vm.Player.Pause();
+            var dialog = new BlurWindow(source, vm.BlurRegions, vm.CurrentSec, vm.InSec, vm.OutSec);
+            var result = await dialog.ShowDialog<BlurRegion[]?>(this);
+            if (result is not null && vm.CurrentVideo == source) vm.ApplyBlurRegions(result);
+        }, "Размытие");
+
     private void OnOpenComposeClick(object? sender, RoutedEventArgs e) =>
         RunSafeAsync(async () =>
         {
@@ -136,9 +155,51 @@ public partial class MainWindow : Window
                 currentEditorVideo: Vm.CurrentVideo,
                 editorInSec: Vm.InSec,
                 editorOutSec: Vm.OutSec,
+                regions: Vm.BlurRegions,
                 onExportCompleted: res => RunSafeAsync(() => Vm.RecordComposeExportAsync(res), "Сохранение истории композиции"));
             await dlg.ShowDialog(this);
         }, "Склейка и наложение видео");
+
+    private void OnAddExternalAudioClick(object? sender, RoutedEventArgs e) =>
+        RunSafeAsync(async () =>
+        {
+            if (Vm is null) return;
+            if (!Vm.HasVideo)
+            {
+                Vm.StatusMessage = "Сначала откройте видеофайл, затем добавляйте аудиодорожки.";
+                return;
+            }
+
+            if (!FfmpegLocator.Locate().HasFfmpegPair && !await HandleFfmpegRecoveryAsync(null))
+                return;
+
+            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "Выберите аудиофайлы для добавления на дорожки",
+                AllowMultiple = true,
+                FileTypeFilter =
+                [
+                    new FilePickerFileType("Аудиофайлы")
+                    {
+                        Patterns = ["*.mp3", "*.wav", "*.flac", "*.m4a", "*.aac", "*.ogg", "*.opus", "*.wma", "*.mka", "*.aiff"]
+                    },
+                    new FilePickerFileType("Видеофайлы (извлечь звук)")
+                    {
+                        Patterns = ["*.mp4", "*.mkv", "*.mov", "*.webm", "*.avi", "*.ts"]
+                    },
+                    FilePickerFileTypes.All
+                ]
+            });
+
+            var paths = files
+                .Select(f => f.TryGetLocalPath())
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .Cast<string>()
+                .ToList();
+
+            if (paths.Count > 0)
+                await Vm.AddExternalAudioFilesAsync(paths);
+        }, "Добавление аудиодорожки");
 
     private void OnAddActiveFolderClick(object? sender, RoutedEventArgs e) =>
         RunSafeAsync(async () =>
@@ -231,9 +292,19 @@ public partial class MainWindow : Window
                         RecentClipsService.SupportedExtensions.Contains(Path.GetExtension(p)))
             .ToList();
 
+        var audioPaths = allPaths
+            .Where(p => File.Exists(p) &&
+                        FfprobeService.SupportedAudioExtensions.Contains(Path.GetExtension(p)))
+            .ToList();
+
         if (videoPaths.Count == 1)
         {
-            RunSafeAsync(() => Vm.LoadVideoAsync(videoPaths[0]), "Открытие перетащенного файла");
+            RunSafeAsync(async () =>
+            {
+                await Vm.LoadVideoAsync(videoPaths[0]);
+                if (audioPaths.Count > 0)
+                    await Vm.AddExternalAudioFilesAsync(audioPaths);
+            }, "Открытие перетащенного файла");
         }
         else if (videoPaths.Count > 1)
         {
@@ -242,6 +313,17 @@ public partial class MainWindow : Window
                 await Vm.LoadVideoAsync(videoPaths[0]);
                 await Vm.EnqueueBatchFilesAsync(videoPaths);
             }, "Добавление перетащенных файлов");
+        }
+        else if (audioPaths.Count > 0)
+        {
+            if (Vm.HasVideo)
+            {
+                RunSafeAsync(() => Vm.AddExternalAudioFilesAsync(audioPaths), "Добавление аудиодорожек");
+            }
+            else
+            {
+                Vm.StatusMessage = "Сначала откройте видеофайл, затем перетащите аудио (.mp3, .wav, .flac, .m4a, .opus) для добавления на дорожку.";
+            }
         }
         else
         {
@@ -253,7 +335,7 @@ public partial class MainWindow : Window
             }
             else if (allPaths.Count > 0)
             {
-                Vm.StatusMessage = "Неподдерживаемый формат файла. Перетащите видео (.mp4, .mkv, .mov, .avi, .webm, .ts) или папку с видео.";
+                Vm.StatusMessage = "Неподдерживаемый формат. Перетащите видео (.mp4, .mkv, .mov, .webm), аудио (.mp3, .wav, .flac, .m4a) или папку.";
             }
         }
     }
@@ -339,6 +421,19 @@ public partial class MainWindow : Window
             case Key.L:
                 Vm.ToggleLoopRangeCommand.Execute(null);
                 e.Handled = true;
+                break;
+
+            case Key.M:
+                if (e.KeyModifiers.HasFlag(KeyModifiers.Shift) && Vm.SelectedAudioTrackId is { } selId)
+                {
+                    Vm.ToggleTrackMute(selId);
+                    e.Handled = true;
+                }
+                else if (Vm.HasSelectedAudioTrack)
+                {
+                    Vm.MuteSelectionOnTrackCommand.Execute(null);
+                    e.Handled = true;
+                }
                 break;
         }
     }

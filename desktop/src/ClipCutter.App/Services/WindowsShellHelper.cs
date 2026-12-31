@@ -124,32 +124,48 @@ public static partial class WindowsShellHelper
     }
 
     /// <summary>
-    /// Places a file path onto the Windows clipboard as CF_HDROP so Ctrl+V works directly in Telegram, Discord, Explorer.
-    /// Retries OpenClipboard when another application holds the clipboard momentarily.
+    /// Places one or more file paths onto the Windows clipboard as CF_HDROP so Ctrl+V works directly
+    /// in Explorer, Premiere, DaVinci, Vegas, Telegram, and Discord.
     /// </summary>
-    public static ShellOperationResult CopyFileToClipboard(string filePath)
+    public static ShellOperationResult CopyFileToClipboard(string filePath) =>
+        string.IsNullOrWhiteSpace(filePath)
+            ? new ShellOperationResult(false, "Путь к файлу не указан.")
+            : CopyFilesToClipboard([filePath]);
+
+    public static ShellOperationResult CopyFilesToClipboard(IReadOnlyList<string> filePaths)
     {
         if (!OperatingSystem.IsWindows())
-            return new ShellOperationResult(false, "Копирование файла в буфер поддерживается только в Windows.");
+            return new ShellOperationResult(false, "Копирование файлов в буфер поддерживается только в Windows.");
 
-        if (string.IsNullOrWhiteSpace(filePath))
+        if (filePaths is null || filePaths.Count == 0)
+            return new ShellOperationResult(false, "Список файлов для копирования пуст.");
+
+        var resolved = new List<string>(filePaths.Count);
+        foreach (var raw in filePaths)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            string full;
+            try
+            {
+                full = Path.GetFullPath(raw);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("Shell", $"Invalid path for clipboard copy: '{raw}'.", ex);
+                return new ShellOperationResult(false, $"Некорректный путь: {ex.Message}");
+            }
+
+            if (!File.Exists(full))
+                return new ShellOperationResult(false, $"Файл не найден: {full}");
+
+            resolved.Add(full);
+        }
+
+        if (resolved.Count == 0)
             return new ShellOperationResult(false, "Путь к файлу не указан.");
 
-        string full;
-        try
-        {
-            full = Path.GetFullPath(filePath);
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Warn("Shell", $"Invalid path for clipboard copy: '{filePath}'.", ex);
-            return new ShellOperationResult(false, $"Некорректный путь: {ex.Message}");
-        }
-
-        if (!File.Exists(full))
-            return new ShellOperationResult(false, $"Файл не найден: {full}");
-
-        var pathBytes = Encoding.Unicode.GetBytes(full + "\0\0");
+        var joined = string.Join("\0", resolved) + "\0\0";
+        var pathBytes = Encoding.Unicode.GetBytes(joined);
         const int dropFilesSize = 20;
         var totalSize = dropFilesSize + pathBytes.Length;
 

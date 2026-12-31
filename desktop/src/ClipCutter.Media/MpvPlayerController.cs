@@ -120,6 +120,7 @@ public sealed unsafe class MpvPlayerController : IDisposable
                 }
 
                 _mpv = ctx;
+                _blurGraph = "";
                 _currentProfileIndex = i;
                 _running = true;
                 ActiveRendererLabel = profile.DisplayLabel;
@@ -194,11 +195,86 @@ public sealed unsafe class MpvPlayerController : IDisposable
                 return;
             }
 
+            ConfigureBlurPreview("");
             // Reset any previous multi-track filter graph before loading a new file
+            _activeLavfiComplex = "";
             LibMpvNative.SetPropertyString(_mpv, "lavfi-complex", "");
             LibMpvNative.SetPropertyString(_mpv, "aid", "auto");
             SetFlagUnsafe("pause", !autoPlay);
             LibMpvNative.CommandStrings(_mpv, async: true, "loadfile", filePath, "replace");
+        }
+    }
+
+    private string _blurGraph = "";
+    private string _activeLavfiComplex = "";
+
+    private string? GetPropertyStringUnsafe(string name)
+    {
+        if (_mpv == nint.Zero) return null;
+        var ptr = LibMpvNative.GetPropertyString(_mpv, name);
+        if (ptr == nint.Zero) return null;
+        try
+        {
+            return Marshal.PtrToStringUTF8(ptr);
+        }
+        finally
+        {
+            LibMpvNative.Free(ptr);
+        }
+    }
+
+    private List<(int Id, string NormalizedPath)> GetAttachedExternalAudioTracksUnsafe()
+    {
+        var result = new List<(int, string)>();
+        var countStr = GetPropertyStringUnsafe("track-list/count");
+        if (!int.TryParse(countStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var count) || count <= 0)
+            return result;
+
+        for (var i = 0; i < count; i++)
+        {
+            var type = GetPropertyStringUnsafe($"track-list/{i}/type");
+            if (!string.Equals(type, "audio", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var isExt = GetPropertyStringUnsafe($"track-list/{i}/external");
+            if (!string.Equals(isExt, "yes", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(isExt, "true", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var idStr = GetPropertyStringUnsafe($"track-list/{i}/id");
+            var extFile = GetPropertyStringUnsafe($"track-list/{i}/external-filename");
+            if (!int.TryParse(idStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) ||
+                string.IsNullOrWhiteSpace(extFile))
+                continue;
+
+            string norm;
+            try { norm = Path.GetFullPath(extFile); }
+            catch { norm = extFile; }
+
+            result.Add((id, norm));
+        }
+
+        return result;
+    }
+
+    public void ConfigureBlurPreview(string graph)
+    {
+        lock (_lock)
+        {
+            if (_mpv == nint.Zero || _blurGraph == graph) return;
+            // lavfi operates on CPU frames. Length escaping keeps commas, labels and quotes intact.
+            if (graph.Length > 0 && _blurGraph.Length == 0)
+                LibMpvNative.SetPropertyString(_mpv, "hwdec", "no");
+            var filter = graph.Length == 0 ? "" : $"lavfi=graph=%{graph.Length}%{graph}";
+            var error = LibMpvNative.SetPropertyString(_mpv, "vf", filter);
+            if (error < 0)
+            {
+                ErrorOccurred?.Invoke("Не удалось включить предпросмотр размытия. Проверьте эффект в окне «Размытие».");
+                return;
+            }
+            _blurGraph = graph;
+            if (graph.Length == 0)
+                LibMpvNative.SetPropertyString(_mpv, "hwdec", RendererCascade[_currentProfileIndex].HwDec);
         }
     }
 
@@ -304,6 +380,117 @@ public sealed unsafe class MpvPlayerController : IDisposable
     }
 
     /// <summary>
+    /// Configures live preview audio routing for multi-track timelines (per-track volume, mute ranges,
+    /// trim boundaries, Solo/Mute, and timeline-aligned external audio files).
+    /// </summary>
+    public void ConfigureAudioTracksPreview(
+        int sourceTrackCount,
+        AudioExportMode mode,
+        double videoDurationSec,
+        IReadOnlyList<AudioTrackLayer> tracks,
+        IReadOnlyDictionary<Guid, string>? externalPreviewWavPaths = null,
+        double? previewInSec = null,
+        double? previewOutSec = null)
+    {
+        lock (_lock)
+        {
+            if (_mpv == nint.Zero) return;
+
+            var desiredWavByTrackId = new Dictionary<Guid, string>();
+            var desiredNormPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (mode != AudioExportMode.Mute && externalPreviewWavPaths is not null)
+            {
+                foreach (var kv in externalPreviewWavPaths)
+                {
+                    if (string.IsNullOrWhiteSpace(kv.Value) || !File.Exists(kv.Value))
+                        continue;
+                    var norm = Path.GetFullPath(kv.Value);
+                    desiredWavByTrackId[kv.Key] = norm;
+                    desiredNormPaths.Add(norm);
+                }
+            }
+
+            // Synchronize external audio tracks attached to libmpv
+            var attached = GetAttachedExternalAudioTracksUnsafe();
+            var toRemove = attached.Where(a => !desiredNormPaths.Contains(a.NormalizedPath)).ToList();
+            var existingPaths = new HashSet<string>(attached.Select(a => a.NormalizedPath), StringComparer.OrdinalIgnoreCase);
+            var toAdd = desiredNormPaths.Where(p => !existingPaths.Contains(p)).ToList();
+
+            if (toRemove.Count > 0 || toAdd.Count > 0)
+            {
+                // Detach lavfi-complex first so libmpv never holds references to removed [aidN] pads
+                if (_activeLavfiComplex.Length > 0)
+                {
+                    LibMpvNative.SetPropertyString(_mpv, "lavfi-complex", "");
+                    _activeLavfiComplex = "";
+                }
+
+                foreach (var (oldId, _) in toRemove)
+                {
+                    LibMpvNative.CommandStrings(_mpv, async: false, "audio-remove", oldId.ToString(CultureInfo.InvariantCulture));
+                }
+
+                foreach (var wavPath in toAdd)
+                {
+                    var addErr = LibMpvNative.CommandStrings(_mpv, async: false, "audio-add", wavPath, "auto");
+                    if (addErr < 0)
+                    {
+                        AppLogger.Debug("MpvPlayer", $"audio-add('{wavPath}') returned {addErr}: {LibMpvNative.GetErrorText(addErr)}");
+                    }
+                }
+
+                attached = GetAttachedExternalAudioTracksUnsafe();
+            }
+
+            var aidByPath = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (id, normPath) in attached)
+                aidByPath[normPath] = id;
+
+            var extTrackIds = new Dictionary<Guid, int>();
+            foreach (var (trackId, normPath) in desiredWavByTrackId)
+            {
+                if (aidByPath.TryGetValue(normPath, out var mpvAid))
+                    extTrackIds[trackId] = mpvAid;
+            }
+
+            var plan = AudioTrackGraphBuilder.BuildMpvPreviewPlan(
+                tracks: tracks,
+                sourceTrackCount: sourceTrackCount,
+                mode: mode,
+                videoDurationSec: videoDurationSec,
+                externalMpvTrackIds: extTrackIds,
+                previewInSec: previewInSec,
+                previewOutSec: previewOutSec);
+
+            if (string.IsNullOrEmpty(plan.LavfiComplex))
+            {
+                if (_activeLavfiComplex.Length > 0)
+                {
+                    LibMpvNative.SetPropertyString(_mpv, "lavfi-complex", "");
+                    _activeLavfiComplex = "";
+                }
+                LibMpvNative.SetPropertyString(_mpv, "aid", plan.AidProperty);
+            }
+            else if (!string.Equals(_activeLavfiComplex, plan.LavfiComplex, StringComparison.Ordinal))
+            {
+                var err = LibMpvNative.SetPropertyString(_mpv, "lavfi-complex", plan.LavfiComplex);
+                if (err < 0)
+                {
+                    AppLogger.Warn("MpvPlayer", $"Failed to set lavfi-complex '{plan.LavfiComplex}': {LibMpvNative.GetErrorText(err)}");
+                    LibMpvNative.SetPropertyString(_mpv, "lavfi-complex", "");
+                    _activeLavfiComplex = "";
+                    LibMpvNative.SetPropertyString(_mpv, "aid", sourceTrackCount > 0 ? "1" : "no");
+                }
+                else
+                {
+                    _activeLavfiComplex = plan.LavfiComplex;
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// Configures live preview audio routing (supports multi-track audio mixing via lavfi-complex).
     /// </summary>
     public void ConfigureAudioPreview(int totalTracks, AudioExportMode mode, IReadOnlyList<int> selectedIndices)
@@ -314,6 +501,7 @@ public sealed unsafe class MpvPlayerController : IDisposable
 
             if (totalTracks <= 0 || mode == AudioExportMode.Mute)
             {
+                _activeLavfiComplex = "";
                 LibMpvNative.SetPropertyString(_mpv, "lavfi-complex", "");
                 LibMpvNative.SetPropertyString(_mpv, "aid", "no");
                 return;
@@ -325,11 +513,13 @@ public sealed unsafe class MpvPlayerController : IDisposable
 
             if (active.Count == 0)
             {
+                _activeLavfiComplex = "";
                 LibMpvNative.SetPropertyString(_mpv, "lavfi-complex", "");
                 LibMpvNative.SetPropertyString(_mpv, "aid", "no");
             }
             else if (active.Count == 1)
             {
+                _activeLavfiComplex = "";
                 LibMpvNative.SetPropertyString(_mpv, "lavfi-complex", "");
                 LibMpvNative.SetPropertyString(_mpv, "aid", (active[0] + 1).ToString(CultureInfo.InvariantCulture));
             }
@@ -338,6 +528,7 @@ public sealed unsafe class MpvPlayerController : IDisposable
                 // Mix multiple audio tracks live in libmpv
                 var inputs = string.Concat(active.Select(i => $"[aid{i + 1}]"));
                 var graph = $"{inputs}amix=inputs={active.Count}:duration=longest:normalize=0[ao]";
+                _activeLavfiComplex = graph;
                 LibMpvNative.SetPropertyString(_mpv, "lavfi-complex", graph);
             }
         }

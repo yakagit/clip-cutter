@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using Avalonia.Threading;
+using ClipCutter.Controls;
 using ClipCutter.Services;
 using ClipCutter.Core.Models;
 using ClipCutter.Core.Services;
@@ -11,23 +12,70 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace ClipCutter.ViewModels;
 
-public sealed partial class AudioTrackChoice : ObservableObject
+public sealed partial class AudioTrackRowViewModel : ObservableObject
 {
-    public int AudioIndex { get; }
-    public string Label { get; }
-    private readonly Action _onChanged;
+    private readonly MainWindowViewModel _owner;
+    public Guid TrackId { get; }
+    public string Title { get; }
+    public bool IsExternal { get; }
+    public bool IsMuted { get; }
+    public bool IsSolo { get; }
+    public bool IsAudible { get; }
+    public bool IsSelected { get; }
+    public string VolumeBadge { get; }
+    public string DetailsBadge { get; }
+    public bool HasDetails => !string.IsNullOrEmpty(DetailsBadge);
+    public bool ShowResetOrRemove { get; }
+    public string ResetOrRemoveGlyph => IsExternal ? "✕" : "↺";
+    public string ResetOrRemoveTooltip => IsExternal ? "Удалить добавленную аудиодорожку" : "Сбросить обрезку и глушение на этой дорожке";
 
-    [ObservableProperty]
-    private bool _isSelected = true;
-
-    public AudioTrackChoice(AudioTrackInfo info, Action onChanged)
+    public AudioTrackRowViewModel(
+        MainWindowViewModel owner,
+        AudioTrackLayer layer,
+        bool isSelected,
+        bool isAudible,
+        double videoDurationSec)
     {
-        AudioIndex = info.AudioIndex;
-        Label = info.DisplayName;
-        _onChanged = onChanged;
+        _owner = owner;
+        TrackId = layer.Id;
+        Title = layer.Title;
+        IsExternal = layer.IsExternal;
+        IsMuted = layer.IsMuted;
+        IsSolo = layer.IsSolo;
+        IsAudible = isAudible;
+        IsSelected = isSelected;
+        VolumeBadge = $"{(int)Math.Round(layer.Volume * 100)}%";
+        ShowResetOrRemove = layer.IsExternal || layer.HasFilterEdits(videoDurationSec);
+
+        var parts = new List<string>(3);
+        if (layer.IsExternal)
+        {
+            parts.Add($"с {Timecode.Format(layer.ActiveWindowStartSec, true)} ({Timecode.Format(layer.ActiveWindowDurationSec, true)})");
+        }
+        else if (layer.SourceStartSec > 0.01 || (videoDurationSec > 0.05 && layer.SourceEndSec < videoDurationSec - 0.01))
+        {
+            parts.Add($"{Timecode.Format(layer.SourceStartSec, true)} → {Timecode.Format(layer.SourceEndSec, true)}");
+        }
+
+        if (layer.MutedRanges.Count > 0)
+            parts.Add($"заглушено: {layer.MutedRanges.Count}");
+        if (layer.FadeInSec > 0.01 || layer.FadeOutSec > 0.01)
+            parts.Add("fade");
+
+        DetailsBadge = string.Join(" · ", parts);
     }
 
-    partial void OnIsSelectedChanged(bool value) => _onChanged();
+    [RelayCommand]
+    private void Select() => _owner.SelectAudioTrack(TrackId);
+
+    [RelayCommand]
+    private void ToggleMute() => _owner.ToggleTrackMute(TrackId);
+
+    [RelayCommand]
+    private void ToggleSolo() => _owner.ToggleTrackSolo(TrackId);
+
+    [RelayCommand]
+    private void ResetOrRemove() => _owner.RemoveOrResetAudioTrack(TrackId);
 }
 
 public sealed partial class ExportQueueEntry : ObservableObject
@@ -51,9 +99,11 @@ public sealed partial class ExportQueueEntry : ObservableObject
         Source = source;
         Options = options;
         DisplayName = Path.GetFileName(options.OutputPath);
-        RangeText = options.IsFullFile(source.DurationSec)
-            ? $"Весь ролик ({Timecode.Format(source.DurationSec)})"
-            : $"{Timecode.Format(options.StartSec)} → {Timecode.Format(options.EndSec)}";
+        RangeText = options.KeptSegments.Count >= 2
+            ? $"{options.KeptSegments.Count} фрагм. ({Timecode.Format(options.ResolveEffectiveDurationSec())})"
+            : options.IsFullFile(source.DurationSec)
+                ? $"Весь ролик ({Timecode.Format(source.DurationSec)})"
+                : $"{Timecode.Format(options.StartSec)} → {Timecode.Format(options.EndSec)}";
         ModeText = modeText;
     }
 }
@@ -80,6 +130,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly HardwareCapabilitiesService _hwCapsService = new();
     private readonly VideoExporter _exporter;
     private readonly VideoComposeService _composeService;
+    private readonly AudioStemExporter _stemExporter = new();
+    private readonly AudioPreviewCacheService _audioPreviewCache = new();
     private readonly FilmstripService _filmstripService = new();
     private readonly WaveformService _waveformService = new();
     private readonly RecentClipsService _recentClipsService = new();
@@ -89,14 +141,28 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private AppSettings _settings;
     private readonly List<RecentClipItem> _allRecentClips = [];
+    private readonly Dictionary<string, float[]> _trackWaveformCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<Guid, string> _externalPreviewWavPaths = new();
     private CancellationTokenSource? _loadAssetsCts;
+    private CancellationTokenSource? _extPreviewCts;
     private CancellationTokenSource? _exportCts;
     private bool _userEditedFileName;
     private bool _suppressTimeTextParse;
+    private bool _audioDragSnapshotPushed;
+    private Guid? _lastVolumeUndoTrackId;
+    private long _lastVolumeUndoTicks;
+    private long _lastMpvPreviewApplyTicks;
+    private CancellationTokenSource? _throttledPreviewCts;
     private string _lastFormattedInText = "00:00";
     private string _lastFormattedOutText = "00:00";
 
-    private sealed record TimelineSnapshot(double InSec, double OutSec, IReadOnlyList<TimeRange> CutRanges);
+    private sealed record TimelineSnapshot(
+        double InSec,
+        double OutSec,
+        IReadOnlyList<TimeRange> CutRanges,
+        IReadOnlyList<BlurRegion> Regions,
+        IReadOnlyList<AudioTrackLayer> AudioLayers,
+        Guid? SelectedTrackId);
     private readonly Stack<TimelineSnapshot> _undoStack = new();
     private readonly Stack<TimelineSnapshot> _redoStack = new();
     private double _lastSplicePointSec;
@@ -148,17 +214,70 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private IReadOnlyList<TimeRange> _cutRanges = Array.Empty<TimeRange>();
     [ObservableProperty] private double _sourceFps = 30.0;
 
+    [ObservableProperty] private IReadOnlyList<BlurRegion> _blurRegions = [];
+    public bool HasBlur => BlurRegions.Count > 0;
+    public bool CanUseStreamCopy => !HasBlur && !HasAudioFilterEdits && !HasCutRanges;
+    public string BlurLabel => HasBlur ? $"Размытие · {BlurRegions.Count}" : "Размытие";
+    public bool CanEditBlur => HasVideo && !IsLoadingMedia && !IsExporting;
+
+    public void ApplyBlurRegions(IReadOnlyList<BlurRegion> regions)
+    {
+        if (!CanEditBlur || BlurRegions.SequenceEqual(regions)) return;
+        PushUndoSnapshot();
+        BlurRegions = regions.ToArray();
+        UpdateRangeTextsAndEstimate();
+        UpdateAutoFileName();
+        StatusMessage = HasBlur ? "Размытие отмечено на таймлайне. Экспорт с перекодированием." : "Размытие удалено.";
+    }
+
+    partial void OnBlurRegionsChanged(IReadOnlyList<BlurRegion> value)
+    {
+        OnPropertyChanged(nameof(HasBlur));
+        OnPropertyChanged(nameof(CanUseStreamCopy));
+        OnPropertyChanged(nameof(BlurLabel));
+        if (HasBlur)
+        {
+            UseStreamCopy = false;
+            if (SelectedVideoCodecOption.Value is OutputVideoCodec.StreamCopy or OutputVideoCodec.HybridCopyVideoMixAudio)
+                SelectedVideoCodecOption = VideoCodecOptions[0];
+        }
+        RefreshBlurPreview();
+    }
+
+    private void RefreshBlurPreview()
+    {
+        if (CurrentVideo is not { } source) return;
+        Player.ConfigureBlurPreview(BlurFilter.ForPlayer(BlurRegions, source));
+    }
+
     public bool HasCutRanges => CutRanges.Count > 0;
+    public bool HasNonEmptySelection => !HasCutRanges || GetCurrentKeptSegments().Count > 0;
     public bool CanUndoTimeline => _undoStack.Count > 0 && HasVideo && !IsExporting;
     public bool CanRedoTimeline => _redoStack.Count > 0 && HasVideo && !IsExporting;
-    public bool CanStartExport => HasVideo && !IsLoadingMedia && !IsExporting && !HasCompatibilityWarning;
+    public bool CanStartExport => HasVideo && !IsLoadingMedia && !IsExporting && !HasCompatibilityWarning && HasNonEmptySelection;
+    public bool CanExportAudioStems => HasVideo && !IsLoadingMedia && !IsExporting && ActiveAudioTrackCount > 0 && HasNonEmptySelection;
     public bool HasEmptySelectedAudioWarning =>
-        HasAnyAudioTracks &&
-        SelectedAudioMode == AudioExportMode.SelectedTracks &&
-        !AudioTrackChoices.Any(c => c.IsSelected);
+        AudioTrackLayers.Count > 0 &&
+        SelectedAudioMode != AudioExportMode.Mute &&
+        ActiveAudioTrackCount == 0;
 
     [ObservableProperty] private float[]? _waveformPeaks;
     [ObservableProperty] private IReadOnlyList<string>? _filmstripPaths;
+    [ObservableProperty] private IReadOnlyList<AudioTrackLayer> _audioTrackLayers = Array.Empty<AudioTrackLayer>();
+    [ObservableProperty] private IReadOnlyList<TimelineAudioLane> _timelineAudioLanes = Array.Empty<TimelineAudioLane>();
+    [ObservableProperty] private Guid? _selectedAudioTrackId;
+    [ObservableProperty] private AudioOutputLayout _selectedAudioLayout = AudioOutputLayout.MixToSingleTrack;
+    [ObservableProperty] private ChoiceOption<AudioStemFormat> _selectedStemFormatOption;
+    [ObservableProperty] private bool _includeStemMixFile;
+
+    public IReadOnlyList<ChoiceOption<AudioStemFormat>> StemFormatOptions { get; } =
+    [
+        new(AudioStemFormat.Wav, "WAV (PCM 48 кГц)"),
+        new(AudioStemFormat.Flac, "FLAC (без потерь)"),
+        new(AudioStemFormat.Mp3, "MP3 (192 kbps)"),
+        new(AudioStemFormat.M4a, "M4A / AAC"),
+        new(AudioStemFormat.Opus, "Opus (160 kbps)")
+    ];
 
     // Update notification banner state
     private UpdateCheckResult? _availableUpdate;
@@ -296,9 +415,48 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _modeBadgeText = "Обрезка + Оптимизация";
     [ObservableProperty] private bool _isFullFileSelected;
 
-    public ObservableCollection<AudioTrackChoice> AudioTrackChoices { get; } = [];
-    public bool HasMultipleAudioTracks => AudioTrackChoices.Count > 1;
-    public bool HasAnyAudioTracks => AudioTrackChoices.Count > 0;
+    public ObservableCollection<AudioTrackRowViewModel> AudioTrackRows { get; } = [];
+    public bool HasMultipleAudioTracks => AudioTrackLayers.Count > 1;
+    public bool HasAnyAudioTracks => AudioTrackLayers.Count > 0;
+    public int ActiveAudioTrackCount => CurrentVideo is null
+        ? 0
+        : AudioTrackGraphBuilder.ResolveActiveLayersFromList(AudioTrackLayers, CurrentVideo.AudioTracks.Count).Count;
+    public bool CanIncludeStemMix => ActiveAudioTrackCount >= 2;
+    public bool HasAudioFilterEdits => CurrentVideo is not null &&
+        AudioTrackLayers.Any(t => t.HasFilterEdits(CurrentVideo.DurationSec));
+    public bool HasTimelineAudioEdits => CurrentVideo is not null &&
+        AudioTrackLayers.Any(t => t.HasTimelinePositionEdits(0, CurrentVideo.DurationSec));
+
+    public AudioTrackLayer? SelectedAudioTrack => SelectedAudioTrackId.HasValue
+        ? AudioTrackLayers.FirstOrDefault(t => t.Id == SelectedAudioTrackId.Value)
+        : null;
+
+    public bool HasSelectedAudioTrack => SelectedAudioTrack is not null;
+    public string SelectedAudioTrackTitle => SelectedAudioTrack?.Title ?? "Выберите аудиодорожку кликом на таймлайне";
+    public string SelectedTrackResetLabel => SelectedAudioTrack?.IsExternal == true ? "✕ Удалить" : "↺ Сброс";
+    public int SelectedTrackVolumePercent
+    {
+        get => SelectedAudioTrack is { } tr ? (int)Math.Round(tr.Volume * 100) : 100;
+        set => SetSelectedTrackVolumePercent(value);
+    }
+    public string SelectedTrackVolumeText => $"{SelectedTrackVolumePercent}%";
+    public bool SelectedTrackHasSmoothFade
+    {
+        get => SelectedAudioTrack is { } tr && (tr.FadeInSec >= 0.1 || tr.FadeOutSec >= 0.1);
+        set => SetSelectedTrackSmoothFade(value);
+    }
+    public string SelectedTrackRangeSummary
+    {
+        get
+        {
+            if (SelectedAudioTrack is not { } tr)
+                return "ПКМ или Shift+ЛКМ по волне — заглушить участок · ПКМ по заглушке — вернуть";
+            var mutePart = tr.MutedRanges.Count > 0 ? $" · заглушено уч.: {tr.MutedRanges.Count}" : "";
+            return tr.IsExternal
+                ? $"Позиция на видео: {Timecode.Format(tr.ActiveWindowStartSec, true)} → {Timecode.Format(tr.ActiveWindowEndSec, true)} (кусок файла {Timecode.Format(tr.SourceStartSec, true)}–{Timecode.Format(tr.SourceEndSec, true)}){mutePart}"
+                : $"Звук активен: {Timecode.Format(tr.SourceStartSec, true)} → {Timecode.Format(tr.SourceEndSec, true)}{mutePart}";
+        }
+    }
 
     // Convenience bools for clean radio/chip bindings
     public bool IsPresetMode => OptimizeSize && !IsTargetSizeMode;
@@ -321,9 +479,33 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public bool IsRes1080 { get => SelectedResolutionCap == ResolutionCap.P1080; set { if (value) SelectedResolutionCap = ResolutionCap.P1080; } }
     public bool IsRes720 { get => SelectedResolutionCap == ResolutionCap.P720; set { if (value) SelectedResolutionCap = ResolutionCap.P720; } }
 
-    public bool IsAudioMixAll { get => SelectedAudioMode == AudioExportMode.MixAll; set { if (value) SelectedAudioMode = AudioExportMode.MixAll; } }
-    public bool IsAudioSelected { get => SelectedAudioMode == AudioExportMode.SelectedTracks; set { if (value) SelectedAudioMode = AudioExportMode.SelectedTracks; } }
-    public bool IsAudioMute { get => SelectedAudioMode == AudioExportMode.Mute; set { if (value) SelectedAudioMode = AudioExportMode.Mute; } }
+    public bool IsAudioLayoutMix
+    {
+        get => SelectedAudioMode != AudioExportMode.Mute && SelectedAudioLayout == AudioOutputLayout.MixToSingleTrack;
+        set
+        {
+            if (!value) return;
+            SelectedAudioMode = AudioExportMode.MixAll;
+            SelectedAudioLayout = AudioOutputLayout.MixToSingleTrack;
+        }
+    }
+
+    public bool IsAudioLayoutSeparate
+    {
+        get => SelectedAudioMode != AudioExportMode.Mute && SelectedAudioLayout == AudioOutputLayout.PreserveSeparateTracks;
+        set
+        {
+            if (!value) return;
+            SelectedAudioMode = AudioExportMode.MixAll;
+            SelectedAudioLayout = AudioOutputLayout.PreserveSeparateTracks;
+        }
+    }
+
+    public bool IsAudioMute
+    {
+        get => SelectedAudioMode == AudioExportMode.Mute;
+        set { if (value) SelectedAudioMode = AudioExportMode.Mute; }
+    }
 
     public bool IsSpeed05 { get => Math.Abs(PlaybackSpeed - 0.5) < 0.01; set { if (value) SetPlaybackSpeed(0.5); } }
     public bool IsSpeed10 { get => Math.Abs(PlaybackSpeed - 1.0) < 0.01; set { if (value) SetPlaybackSpeed(1.0); } }
@@ -333,15 +515,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public string MuteLabel => IsMuted ? "🔇" : "🔊";
 
     // Export progress & result
-    [ObservableProperty] private bool _isExporting;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanEditBlur))] private bool _isExporting;
     [ObservableProperty] private double _exportPercent;
     [ObservableProperty] private string _exportStatsText = "";
     [ObservableProperty] private string _exportPhaseText = "";
 
     [ObservableProperty] private ExportResult? _lastExportResult;
+    [ObservableProperty] private IReadOnlyList<string> _lastExportedFilePaths = Array.Empty<string>();
     [ObservableProperty] private bool _hasLastExportResult;
+    [ObservableProperty] private string _lastExportTitleText = "✓ Экспорт завершён";
     [ObservableProperty] private string _lastExportSummaryText = "";
     [ObservableProperty] private string _copyButtonText = "Копировать файл (Ctrl+V)";
+    public bool CanPreviewLastExport => LastExportResult is not null && File.Exists(LastExportResult.OutputPath);
 
     // Batch export queue
     public ObservableCollection<ExportQueueEntry> ExportQueue { get; } = [];
@@ -369,6 +554,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _selectedFitModeOption = FitModeOptions[0];
         _selectedTargetFpsOption = TargetFpsOptions[0];
         _selectedHdrModeOption = HdrModeOptions[0];
+        _selectedStemFormatOption = StemFormatOptions[0];
 
         RebuildFolderFilterOptions();
 
@@ -709,6 +895,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Player.FileLoaded += () => Dispatcher.UIThread.Post(() =>
         {
             ApplyAudioPreviewToPlayer();
+            RefreshBlurPreview();
         });
 
         Player.ErrorOccurred += err => Dispatcher.UIThread.Post(() =>
@@ -752,6 +939,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             InSec = 0;
             OutSec = info.DurationSec;
             CutRanges = Array.Empty<TimeRange>();
+            BlurRegions = [];
             _undoStack.Clear();
             _redoStack.Clear();
             _lastSplicePointSec = 0;
@@ -759,11 +947,22 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             TimelineScrollSec = 0;
             WaveformPeaks = null;
             FilmstripPaths = null;
+            _extPreviewCts?.Cancel();
+            _trackWaveformCache.Clear();
+            _externalPreviewWavPaths.Clear();
+            _audioDragSnapshotPushed = false;
+
+            var initialLayers = info.AudioTracks
+                .Select(tr => AudioTrackLayer.FromSourceTrack(tr, info.DurationSec))
+                .ToArray();
+            AudioTrackLayers = initialLayers;
+            SelectedAudioTrackId = initialLayers.Length > 0 ? initialLayers[0].Id : null;
 
             Player.LoadFile(filePath, autoPlay: false);
 
             DurationText = Timecode.Format(info.DurationSec);
             CurrentTimeText = Timecode.Format(0, includeFraction: true);
+            RebuildAudioUiState(refreshPlayerPreview: false);
             UpdateRangeTextsAndEstimate();
 
             WindowTitle = $"{info.FileName} — Clip Cutter";
@@ -781,27 +980,19 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(OutputFileNameLabel));
             ValidateFormatCompatibility();
 
-            // Populate audio track list
-            AudioTrackChoices.Clear();
-            foreach (var tr in info.AudioTracks)
-                AudioTrackChoices.Add(new AudioTrackChoice(tr, OnAudioSelectionChanged));
-            OnPropertyChanged(nameof(HasMultipleAudioTracks));
-            OnPropertyChanged(nameof(HasAnyAudioTracks));
-            OnPropertyChanged(nameof(HasEmptySelectedAudioWarning));
-
             if (info.AudioTracks.Count == 0)
                 SelectedAudioMode = AudioExportMode.Mute;
             else if (SelectedAudioMode == AudioExportMode.Mute)
                 SelectedAudioMode = AudioExportMode.MixAll;
 
+            RebuildAudioUiState(refreshPlayerPreview: true);
             SyncLoopToPlayer();
-            ApplyAudioPreviewToPlayer();
             UpdateAutoFileName();
             StatusMessage = $"Открыт: {info.FileName}";
             IsLoadingMedia = false;
             NotifyTimelineCommandStates();
 
-            // 3. Background waveform & filmstrip generation
+            // 3. Background per-track waveforms & filmstrip generation
             IsLoadingTimelineAssets = true;
             var waveTask = LoadWaveformAsync(info, ct);
             var stripTask = LoadFilmstripAsync(info, ct);
@@ -847,13 +1038,31 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
+    private static string GetWaveformCacheKey(AudioTrackLayer layer) =>
+        layer.IsExternal
+            ? $"ext:{layer.ExternalFilePath}"
+            : $"src:{layer.SourceAudioIndex}";
+
     private async Task LoadWaveformAsync(VideoInfo info, CancellationToken ct)
     {
         try
         {
-            var res = await _waveformService.ExtractAsync(info, buckets: 600, ct: ct);
-            if (!ct.IsCancellationRequested)
-                Dispatcher.UIThread.Post(() => WaveformPeaks = res.Peaks);
+            if (info.AudioTracks.Count == 0)
+                return;
+
+            var perTrack = await _waveformService.ExtractPerTrackAsync(info, buckets: 600, ct: ct);
+            if (ct.IsCancellationRequested)
+                return;
+
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (CurrentVideo != info) return;
+                for (var i = 0; i < perTrack.Count; i++)
+                    _trackWaveformCache[$"src:{i}"] = perTrack[i];
+
+                WaveformPeaks = perTrack.Count > 0 ? perTrack[0] : null;
+                RebuildTimelineAudioLanes();
+            });
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -877,21 +1086,577 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void OnAudioSelectionChanged()
+    private void RebuildTimelineAudioLanes()
     {
-        if (SelectedAudioMode != AudioExportMode.SelectedTracks)
-            SelectedAudioMode = AudioExportMode.SelectedTracks;
+        if (AudioTrackLayers.Count == 0)
+        {
+            TimelineAudioLanes = Array.Empty<TimelineAudioLane>();
+            return;
+        }
 
-        OnPropertyChanged(nameof(HasEmptySelectedAudioWarning));
-        ApplyAudioPreviewToPlayer();
-        UpdateRangeTextsAndEstimate();
+        var lanes = new TimelineAudioLane[AudioTrackLayers.Count];
+        for (var i = 0; i < AudioTrackLayers.Count; i++)
+        {
+            var layer = AudioTrackLayers[i];
+            _trackWaveformCache.TryGetValue(GetWaveformCacheKey(layer), out var peaks);
+            lanes[i] = new TimelineAudioLane(layer, peaks);
+        }
+        TimelineAudioLanes = lanes;
     }
 
-    private void ApplyAudioPreviewToPlayer()
+    private void RebuildAudioUiState(bool refreshPlayerPreview = true)
+    {
+        RebuildTimelineAudioLanes();
+
+        AudioTrackRows.Clear();
+        var dur = CurrentVideo?.DurationSec ?? DurationSec;
+        var anySolo = AudioTrackLayers.Any(l => l.IsSolo && !l.IsMuted);
+        foreach (var layer in AudioTrackLayers)
+        {
+            var isSel = SelectedAudioTrackId.HasValue && SelectedAudioTrackId.Value == layer.Id;
+            var isAudible = SelectedAudioMode != AudioExportMode.Mute && !layer.IsMuted && (!anySolo || layer.IsSolo);
+            AudioTrackRows.Add(new AudioTrackRowViewModel(this, layer, isSel, isAudible, dur));
+        }
+
+        if (HasAudioFilterEdits && !OptimizeSize && UseStreamCopy)
+        {
+            UseStreamCopy = false;
+        }
+        if (HasAudioFilterEdits && SelectedVideoCodecOption?.Value == OutputVideoCodec.StreamCopy)
+        {
+            SelectedVideoCodecOption = VideoCodecOptions[0];
+        }
+        if (HasTimelineAudioEdits && SelectedVideoCodecOption?.Value == OutputVideoCodec.HybridCopyVideoMixAudio)
+        {
+            SelectedVideoCodecOption = VideoCodecOptions[0];
+        }
+
+        OnPropertyChanged(nameof(HasMultipleAudioTracks));
+        OnPropertyChanged(nameof(HasAnyAudioTracks));
+        OnPropertyChanged(nameof(ActiveAudioTrackCount));
+        OnPropertyChanged(nameof(CanIncludeStemMix));
+        OnPropertyChanged(nameof(CanExportAudioStems));
+        OnPropertyChanged(nameof(HasEmptySelectedAudioWarning));
+        OnPropertyChanged(nameof(HasAudioFilterEdits));
+        OnPropertyChanged(nameof(HasTimelineAudioEdits));
+        OnPropertyChanged(nameof(CanUseStreamCopy));
+        NotifySelectedTrackProperties();
+
+        if (refreshPlayerPreview)
+            ApplyAudioPreviewToPlayer();
+    }
+
+    private void NotifySelectedTrackProperties()
+    {
+        OnPropertyChanged(nameof(SelectedAudioTrack));
+        OnPropertyChanged(nameof(HasSelectedAudioTrack));
+        OnPropertyChanged(nameof(SelectedAudioTrackTitle));
+        OnPropertyChanged(nameof(SelectedTrackResetLabel));
+        OnPropertyChanged(nameof(SelectedTrackVolumePercent));
+        OnPropertyChanged(nameof(SelectedTrackVolumeText));
+        OnPropertyChanged(nameof(SelectedTrackHasSmoothFade));
+        OnPropertyChanged(nameof(SelectedTrackRangeSummary));
+    }
+
+    private void ApplyAudioPreviewToPlayer(bool throttle = false)
     {
         if (CurrentVideo is null) return;
-        var selected = AudioTrackChoices.Where(c => c.IsSelected).Select(c => c.AudioIndex).ToList();
-        Player.ConfigureAudioPreview(CurrentVideo.AudioTracks.Count, SelectedAudioMode, selected);
+
+        if (throttle)
+        {
+            var now = Environment.TickCount64;
+            var elapsed = now - _lastMpvPreviewApplyTicks;
+            if (elapsed < 60)
+            {
+                _throttledPreviewCts?.Cancel();
+                _throttledPreviewCts?.Dispose();
+                var cts = new CancellationTokenSource();
+                _throttledPreviewCts = cts;
+                var delayMs = (int)Math.Clamp(65 - elapsed, 15, 65);
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await Task.Delay(delayMs, cts.Token);
+                        if (!cts.IsCancellationRequested)
+                            Dispatcher.UIThread.Post(() => ApplyAudioPreviewToPlayer(throttle: false));
+                    }
+                    catch (OperationCanceledException) { }
+                });
+                return;
+            }
+        }
+
+        _throttledPreviewCts?.Cancel();
+        _lastMpvPreviewApplyTicks = Environment.TickCount64;
+        Player.ConfigureAudioTracksPreview(
+            sourceTrackCount: CurrentVideo.AudioTracks.Count,
+            mode: SelectedAudioMode,
+            videoDurationSec: CurrentVideo.DurationSec,
+            tracks: AudioTrackLayers,
+            externalPreviewWavPaths: _externalPreviewWavPaths,
+            previewInSec: InSec,
+            previewOutSec: OutSec);
+    }
+
+    private async Task RefreshExternalAudioPreviewsAsync()
+    {
+        if (CurrentVideo is not { } video) return;
+
+        var extTracks = AudioTrackLayers.Where(t => t.IsExternal && !string.IsNullOrWhiteSpace(t.ExternalFilePath)).ToList();
+        if (extTracks.Count == 0)
+        {
+            _externalPreviewWavPaths.Clear();
+            ApplyAudioPreviewToPlayer();
+            return;
+        }
+
+        _extPreviewCts?.Cancel();
+        _extPreviewCts?.Dispose();
+        _extPreviewCts = new CancellationTokenSource();
+        var ct = _extPreviewCts.Token;
+
+        try
+        {
+            var activeIds = new HashSet<Guid>(extTracks.Select(t => t.Id));
+            foreach (var staleId in _externalPreviewWavPaths.Keys.Where(id => !activeIds.Contains(id)).ToList())
+                _externalPreviewWavPaths.Remove(staleId);
+
+            foreach (var tr in extTracks)
+            {
+                ct.ThrowIfCancellationRequested();
+                var wavPath = await _audioPreviewCache.EnsureAlignedPreviewWavAsync(tr, video.DurationSec, ct);
+                if (ct.IsCancellationRequested || CurrentVideo != video)
+                    return;
+                _externalPreviewWavPaths[tr.Id] = wavPath;
+            }
+
+            ApplyAudioPreviewToPlayer();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("AudioPreview", $"External preview WAV sync warning: {ex.Message}");
+        }
+    }
+
+    // Multi-track Audio Interactive Methods & Commands
+    public void SelectAudioTrack(Guid? trackId)
+    {
+        SelectedAudioTrackId = trackId;
+        RebuildAudioUiState(refreshPlayerPreview: false);
+    }
+
+    public void ToggleTrackMute(Guid trackId)
+    {
+        var idx = FindTrackIndex(trackId);
+        if (idx < 0) return;
+
+        PushUndoSnapshot();
+        var cur = AudioTrackLayers[idx];
+        var nextMuted = !cur.IsMuted;
+        UpdateLayerAt(idx, cur with { IsMuted = nextMuted, IsSolo = nextMuted ? false : cur.IsSolo });
+        if (!nextMuted && SelectedAudioMode == AudioExportMode.Mute)
+            SelectedAudioMode = AudioExportMode.MixAll;
+
+        StatusMessage = nextMuted
+            ? $"Дорожка «{cur.Title}» выключена (Mute)."
+            : $"Дорожка «{cur.Title}» включена.";
+    }
+
+    public void ToggleTrackSolo(Guid trackId)
+    {
+        var idx = FindTrackIndex(trackId);
+        if (idx < 0) return;
+
+        PushUndoSnapshot();
+        var cur = AudioTrackLayers[idx];
+        var nextSolo = !cur.IsSolo;
+        UpdateLayerAt(idx, cur with { IsSolo = nextSolo, IsMuted = nextSolo ? false : cur.IsMuted });
+        if (nextSolo && SelectedAudioMode == AudioExportMode.Mute)
+            SelectedAudioMode = AudioExportMode.MixAll;
+
+        StatusMessage = nextSolo
+            ? $"Режим Solo: звучит только «{cur.Title}»."
+            : $"Режим Solo выключен для «{cur.Title}».";
+    }
+
+    private void PushCoalescedVolumeUndoSnapshot(Guid trackId)
+    {
+        var now = Environment.TickCount64;
+        if (_lastVolumeUndoTrackId != trackId || now - _lastVolumeUndoTicks > 800)
+        {
+            PushUndoSnapshot();
+        }
+        _lastVolumeUndoTrackId = trackId;
+        _lastVolumeUndoTicks = now;
+    }
+
+    public void AdjustTrackVolumeDelta(Guid trackId, double delta)
+    {
+        var idx = FindTrackIndex(trackId);
+        if (idx < 0) return;
+
+        var cur = AudioTrackLayers[idx];
+        var nextVol = Math.Round(Math.Clamp(cur.Volume + delta, 0.0, 2.0), 2);
+        if (Math.Abs(nextVol - cur.Volume) < 0.001) return;
+
+        PushCoalescedVolumeUndoSnapshot(trackId);
+        SelectedAudioTrackId = trackId;
+        UpdateLayerAt(idx, cur with { Volume = nextVol }, throttlePlayerPreview: true);
+        StatusMessage = $"Громкость «{cur.Title}»: {(int)Math.Round(nextVol * 100)}%";
+    }
+
+    private void SetSelectedTrackVolumePercent(int percent)
+    {
+        if (!SelectedAudioTrackId.HasValue) return;
+        var idx = FindTrackIndex(SelectedAudioTrackId.Value);
+        if (idx < 0) return;
+
+        var cur = AudioTrackLayers[idx];
+        var nextVol = Math.Round(Math.Clamp(percent / 100.0, 0.0, 2.0), 2);
+        if (Math.Abs(nextVol - cur.Volume) < 0.002) return;
+
+        PushCoalescedVolumeUndoSnapshot(cur.Id);
+        UpdateLayerAt(idx, cur with { Volume = nextVol }, throttlePlayerPreview: true);
+    }
+
+    private void SetSelectedTrackSmoothFade(bool enabled)
+    {
+        if (!SelectedAudioTrackId.HasValue) return;
+        var idx = FindTrackIndex(SelectedAudioTrackId.Value);
+        if (idx < 0) return;
+
+        var cur = AudioTrackLayers[idx];
+        var curEnabled = cur.FadeInSec >= 0.1 || cur.FadeOutSec >= 0.1;
+        if (curEnabled == enabled) return;
+
+        PushUndoSnapshot();
+        var fadeSec = enabled ? 0.35 : 0.0;
+        UpdateLayerAt(idx, cur with { FadeInSec = fadeSec, FadeOutSec = fadeSec });
+        StatusMessage = enabled
+            ? $"Включено плавное нарастание/затухание (0.35 с) на «{cur.Title}»."
+            : $"Плавное затухание отключено на «{cur.Title}».";
+    }
+
+    public void HandleTrackTimingChanged(
+        Guid trackId,
+        double newSourceStart,
+        double newSourceEnd,
+        double newTimelineStart,
+        bool isFinal)
+    {
+        var idx = FindTrackIndex(trackId);
+        if (idx < 0) return;
+
+        if (!_audioDragSnapshotPushed)
+        {
+            PushUndoSnapshot();
+            _audioDragSnapshotPushed = true;
+        }
+
+        var cur = AudioTrackLayers[idx];
+        var updated = cur with
+        {
+            SourceStartSec = Math.Round(newSourceStart, 3),
+            SourceEndSec = Math.Round(newSourceEnd, 3),
+            TimelineStartSec = cur.IsExternal ? Math.Round(newTimelineStart, 3) : 0
+        };
+
+        UpdateLayerAt(idx, updated, refreshExternalPreview: isFinal);
+
+        if (isFinal)
+        {
+            _audioDragSnapshotPushed = false;
+            StatusMessage = updated.IsExternal
+                ? $"Позиция «{updated.Title}»: {Timecode.Format(updated.ActiveWindowStartSec, true)} → {Timecode.Format(updated.ActiveWindowEndSec, true)}"
+                : $"Границы звука «{updated.Title}»: {Timecode.Format(updated.SourceStartSec, true)} → {Timecode.Format(updated.SourceEndSec, true)}";
+        }
+    }
+
+    public void AddMuteRangeToTrack(Guid trackId, double startSec, double endSec)
+    {
+        if (CurrentVideo is null) return;
+        var idx = FindTrackIndex(trackId);
+        if (idx < 0) return;
+
+        var cur = AudioTrackLayers[idx];
+        var maxTl = Math.Max(CurrentVideo.DurationSec, cur.ActiveWindowEndSec);
+        var updated = cur.WithMutedRangeAdded(startSec, endSec, maxTl);
+        if (updated.Equals(cur)) return;
+
+        PushUndoSnapshot();
+        SelectedAudioTrackId = trackId;
+        UpdateLayerAt(idx, updated);
+        StatusMessage = $"Заглушён звук {Timecode.Format(startSec, true)} → {Timecode.Format(endSec, true)} на «{cur.Title}» (ПКМ по заглушке — вернуть).";
+    }
+
+    public void RemoveMuteRangeFromTrackAt(Guid trackId, double timeSec)
+    {
+        var idx = FindTrackIndex(trackId);
+        if (idx < 0) return;
+
+        var cur = AudioTrackLayers[idx];
+        var updated = cur.WithMutedRangeRemovedAt(timeSec);
+        if (updated.Equals(cur)) return;
+
+        PushUndoSnapshot();
+        UpdateLayerAt(idx, updated);
+        StatusMessage = $"Восстановлен звук в точке {Timecode.Format(timeSec, true)} на «{cur.Title}».";
+    }
+
+    public void RemoveOrResetAudioTrack(Guid trackId)
+    {
+        if (CurrentVideo is null) return;
+        var idx = FindTrackIndex(trackId);
+        if (idx < 0) return;
+
+        var cur = AudioTrackLayers[idx];
+        PushUndoSnapshot();
+
+        if (cur.IsExternal)
+        {
+            var next = AudioTrackLayers.Where(t => t.Id != trackId).ToArray();
+            _externalPreviewWavPaths.Remove(trackId);
+            AudioTrackLayers = next;
+            if (SelectedAudioTrackId == trackId)
+                SelectedAudioTrackId = next.FirstOrDefault()?.Id;
+
+            if (next.Length == 0)
+                SelectedAudioMode = AudioExportMode.Mute;
+
+            RebuildAudioUiState(refreshPlayerPreview: true);
+            UpdateRangeTextsAndEstimate();
+            StatusMessage = $"Удалена дорожка «{cur.Title}».";
+        }
+        else
+        {
+            var reset = cur.WithResetEdits(CurrentVideo.DurationSec);
+            UpdateLayerAt(idx, reset);
+            StatusMessage = $"Сброшены правки дорожки «{cur.Title}».";
+        }
+    }
+
+    [RelayCommand]
+    private void MuteSelectionOnTrack()
+    {
+        if (CurrentVideo is null || SelectedAudioTrack is not { } tr) return;
+        if (OutSec - InSec < TimelineRangeMath.MinSegmentSec)
+        {
+            StatusMessage = "Выделите диапазон [In..Out] или протяните Shift+ЛКМ / ПКМ по аудиодорожке.";
+            return;
+        }
+        AddMuteRangeToTrack(tr.Id, InSec, OutSec);
+    }
+
+    [RelayCommand]
+    private void KeepSelectionOnTrack()
+    {
+        if (CurrentVideo is null || SelectedAudioTrack is not { } tr) return;
+        var idx = FindTrackIndex(tr.Id);
+        if (idx < 0) return;
+
+        var updated = tr.WithOnlyWindowKept(InSec, OutSec, CurrentVideo.DurationSec);
+        if (updated.Equals(tr)) return;
+
+        PushUndoSnapshot();
+        UpdateLayerAt(idx, updated, refreshExternalPreview: tr.IsExternal);
+        StatusMessage = $"На «{tr.Title}» оставлен звук только в {Timecode.Format(InSec, true)} → {Timecode.Format(OutSec, true)}.";
+    }
+
+    [RelayCommand]
+    private void TrimTrackStartAtPlayhead()
+    {
+        if (CurrentVideo is null || SelectedAudioTrack is not { } tr) return;
+        var idx = FindTrackIndex(tr.Id);
+        if (idx < 0) return;
+
+        var pos = CurrentSec;
+        AudioTrackLayer updated;
+        if (!tr.IsExternal)
+        {
+            if (pos >= tr.SourceEndSec - TimelineRangeMath.MinSegmentSec)
+            {
+                StatusMessage = "Ползунок правее конца этой аудиодорожки.";
+                return;
+            }
+            updated = tr with { SourceStartSec = Math.Max(0, Math.Round(pos, 3)) };
+        }
+        else
+        {
+            var endOnTl = tr.ActiveWindowEndSec;
+            if (pos >= endOnTl - TimelineRangeMath.MinSegmentSec)
+            {
+                updated = tr with { TimelineStartSec = Math.Max(0, Math.Round(pos, 3)) };
+            }
+            else if (pos > tr.TimelineStartSec)
+            {
+                var delta = pos - tr.TimelineStartSec;
+                updated = tr with
+                {
+                    SourceStartSec = Math.Round(Math.Min(tr.SourceEndSec - TimelineRangeMath.MinSegmentSec, tr.SourceStartSec + delta), 3),
+                    TimelineStartSec = Math.Round(pos, 3)
+                };
+            }
+            else
+            {
+                updated = tr with { TimelineStartSec = Math.Max(0, Math.Round(pos, 3)) };
+            }
+        }
+
+        if (updated.Equals(tr)) return;
+        PushUndoSnapshot();
+        UpdateLayerAt(idx, updated, refreshExternalPreview: tr.IsExternal);
+        StatusMessage = $"Начало звука «{tr.Title}» установлено на {Timecode.Format(pos, true)}.";
+    }
+
+    [RelayCommand]
+    private void TrimTrackEndAtPlayhead()
+    {
+        if (CurrentVideo is null || SelectedAudioTrack is not { } tr) return;
+        var idx = FindTrackIndex(tr.Id);
+        if (idx < 0) return;
+
+        var pos = CurrentSec;
+        AudioTrackLayer updated;
+        if (!tr.IsExternal)
+        {
+            if (pos <= tr.SourceStartSec + TimelineRangeMath.MinSegmentSec)
+            {
+                StatusMessage = "Ползунок левее начала этой аудиодорожки.";
+                return;
+            }
+            updated = tr with { SourceEndSec = Math.Min(CurrentVideo.DurationSec, Math.Round(pos, 3)) };
+        }
+        else
+        {
+            if (pos <= tr.TimelineStartSec + TimelineRangeMath.MinSegmentSec)
+            {
+                StatusMessage = "Ползунок левее начала внешнего звука.";
+                return;
+            }
+            var desiredDur = Math.Min(tr.ExternalSourceDurationSec - tr.SourceStartSec, pos - tr.TimelineStartSec);
+            if (desiredDur < TimelineRangeMath.MinSegmentSec) return;
+            updated = tr with { SourceEndSec = Math.Round(tr.SourceStartSec + desiredDur, 3) };
+        }
+
+        if (updated.Equals(tr)) return;
+        PushUndoSnapshot();
+        UpdateLayerAt(idx, updated, refreshExternalPreview: tr.IsExternal);
+        StatusMessage = $"Конец звука «{tr.Title}» установлен на {Timecode.Format(pos, true)}.";
+    }
+
+    [RelayCommand]
+    private void ResetOrRemoveSelectedTrack()
+    {
+        if (SelectedAudioTrack is { } tr)
+            RemoveOrResetAudioTrack(tr.Id);
+    }
+
+    public async Task AddExternalAudioFilesAsync(IEnumerable<string> filePaths, bool allowRecoveryRetry = true)
+    {
+        if (CurrentVideo is not { } video)
+        {
+            StatusMessage = "Сначала откройте видеофайл, чтобы добавить к нему аудиодорожку.";
+            return;
+        }
+
+        var list = filePaths.Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p)).ToList();
+        if (list.Count == 0) return;
+
+        var addedLayers = new List<(AudioTrackLayer Layer, AudioFileInfo File)>();
+        var placementSec = (CurrentSec > 0.05 && CurrentSec < video.DurationSec - 0.1)
+            ? CurrentSec
+            : InSec < video.DurationSec - 0.1 ? InSec : 0;
+
+        foreach (var path in list)
+        {
+            try
+            {
+                var audioInfo = await _probeService.ProbeAudioAsync(path);
+                if (CurrentVideo != video) return;
+                var layer = AudioTrackLayer.FromExternalFile(audioInfo, placementSec, video.DurationSec);
+                addedLayers.Add((layer, audioInfo));
+            }
+            catch (FfmpegMissingException missingEx)
+            {
+                RefreshToolStatusSummary();
+                if (allowRecoveryRetry && FfmpegRecoveryRequested is not null && await FfmpegRecoveryRequested.Invoke(missingEx))
+                {
+                    await AddExternalAudioFilesAsync(list, allowRecoveryRetry: false);
+                }
+                return;
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("AudioTracks", $"Failed to probe external audio '{path}'.", ex);
+                StatusMessage = $"Не удалось подключить звук «{Path.GetFileName(path)}»: {ex.Message}";
+            }
+        }
+
+        if (addedLayers.Count == 0 || CurrentVideo != video)
+            return;
+
+        PushUndoSnapshot();
+        var next = AudioTrackLayers.ToList();
+        foreach (var (layer, _) in addedLayers)
+            next.Add(layer);
+
+        AudioTrackLayers = next;
+        SelectedAudioTrackId = addedLayers[^1].Layer.Id;
+        if (SelectedAudioMode == AudioExportMode.Mute)
+            SelectedAudioMode = AudioExportMode.MixAll;
+
+        RebuildAudioUiState(refreshPlayerPreview: false);
+        UpdateRangeTextsAndEstimate();
+        UpdateAutoFileName();
+        StatusMessage = addedLayers.Count == 1
+            ? $"Добавлена аудиодорожка «{addedLayers[0].File.FileName}» с позиции {Timecode.Format(placementSec, true)} (перетаскивайте по таймлайну)."
+            : $"Добавлено внешних аудиодорожек: {addedLayers.Count}.";
+
+        foreach (var (layer, audioFile) in addedLayers)
+        {
+            try
+            {
+                var wave = await _waveformService.ExtractFromAudioFileAsync(audioFile, buckets: 600);
+                if (CurrentVideo == video)
+                {
+                    _trackWaveformCache[GetWaveformCacheKey(layer)] = wave.Peaks;
+                    RebuildTimelineAudioLanes();
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Debug("AudioTracks", $"External waveform extraction warning: {ex.Message}");
+            }
+        }
+
+        await RefreshExternalAudioPreviewsAsync();
+    }
+
+    private int FindTrackIndex(Guid trackId)
+    {
+        for (var i = 0; i < AudioTrackLayers.Count; i++)
+        {
+            if (AudioTrackLayers[i].Id == trackId)
+                return i;
+        }
+        return -1;
+    }
+
+    private void UpdateLayerAt(int index, AudioTrackLayer updated, bool refreshExternalPreview = false, bool throttlePlayerPreview = false)
+    {
+        var copy = AudioTrackLayers.ToArray();
+        copy[index] = updated;
+        AudioTrackLayers = copy;
+        RebuildAudioUiState(refreshPlayerPreview: false);
+        if (!refreshExternalPreview)
+            ApplyAudioPreviewToPlayer(throttle: throttlePlayerPreview);
+        UpdateRangeTextsAndEstimate();
+        UpdateAutoFileName();
+
+        if (refreshExternalPreview)
+            _ = RefreshExternalAudioPreviewsAsync();
     }
 
     private void SyncLoopToPlayer()
@@ -913,16 +1678,22 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         InSec = Math.Clamp(newIn, 0, Math.Max(0, OutSec - TimelineRangeMath.MinSegmentSec));
         SyncLoopToPlayer();
+        if (AudioTrackLayers.Any(t => t.FadeInSec > 0.005 || t.FadeOutSec > 0.005))
+            ApplyAudioPreviewToPlayer(throttle: true);
         UpdateRangeTextsAndEstimate();
         UpdateAutoFileName();
+        NotifyTimelineCommandStates();
     }
 
     public void HandleOutChanged(double newOut)
     {
         OutSec = Math.Clamp(newOut, Math.Min(DurationSec, InSec + TimelineRangeMath.MinSegmentSec), DurationSec);
         SyncLoopToPlayer();
+        if (AudioTrackLayers.Any(t => t.FadeInSec > 0.005 || t.FadeOutSec > 0.005))
+            ApplyAudioPreviewToPlayer(throttle: true);
         UpdateRangeTextsAndEstimate();
         UpdateAutoFileName();
+        NotifyTimelineCommandStates();
     }
 
     public void CommitInTimeText(string text)
@@ -974,7 +1745,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void PushUndoSnapshot()
     {
-        _undoStack.Push(new TimelineSnapshot(InSec, OutSec, CutRanges.ToList()));
+        _undoStack.Push(new TimelineSnapshot(InSec, OutSec, CutRanges.ToList(), BlurRegions, AudioTrackLayers.ToArray(), SelectedAudioTrackId));
         _redoStack.Clear();
         NotifyTimelineCommandStates();
     }
@@ -982,9 +1753,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private void NotifyTimelineCommandStates()
     {
         OnPropertyChanged(nameof(HasCutRanges));
+        OnPropertyChanged(nameof(HasNonEmptySelection));
+        OnPropertyChanged(nameof(CanUseStreamCopy));
+        OnPropertyChanged(nameof(CanEditBlur));
         OnPropertyChanged(nameof(CanUndoTimeline));
         OnPropertyChanged(nameof(CanRedoTimeline));
         OnPropertyChanged(nameof(CanStartExport));
+        OnPropertyChanged(nameof(CanExportAudioStems));
     }
 
     private IReadOnlyList<TimeRange> GetCurrentKeptSegments()
@@ -1040,6 +1815,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         CutRanges = newCuts;
         _lastSplicePointSec = splicePoint;
         if (!OptimizeSize) UseStreamCopy = false; // Exact mode by default for cuts
+        if (newCuts.Count > 0 && SelectedVideoCodecOption.Value is OutputVideoCodec.StreamCopy or OutputVideoCodec.HybridCopyVideoMixAudio)
+            SelectedVideoCodecOption = VideoCodecOptions[0];
 
         SyncLoopToPlayer();
         UpdateRangeTextsAndEstimate();
@@ -1068,32 +1845,42 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private void UndoTimeline()
     {
         if (_undoStack.Count == 0 || CurrentVideo is null || IsExporting) return;
-        _redoStack.Push(new TimelineSnapshot(InSec, OutSec, CutRanges.ToList()));
+        _redoStack.Push(new TimelineSnapshot(InSec, OutSec, CutRanges.ToList(), BlurRegions, AudioTrackLayers.ToArray(), SelectedAudioTrackId));
         var prev = _undoStack.Pop();
         InSec = prev.InSec;
         OutSec = prev.OutSec;
         CutRanges = prev.CutRanges;
+        BlurRegions = prev.Regions;
+        AudioTrackLayers = prev.AudioLayers;
+        SelectedAudioTrackId = prev.SelectedTrackId;
         SyncLoopToPlayer();
+        RebuildAudioUiState(refreshPlayerPreview: true);
+        _ = RefreshExternalAudioPreviewsAsync();
         UpdateRangeTextsAndEstimate();
         UpdateAutoFileName();
         NotifyTimelineCommandStates();
-        StatusMessage = "Отменено последнее изменение границ/выреза.";
+        StatusMessage = "Отменено последнее изменение на таймлайне.";
     }
 
     [RelayCommand]
     private void RedoTimeline()
     {
         if (_redoStack.Count == 0 || CurrentVideo is null || IsExporting) return;
-        _undoStack.Push(new TimelineSnapshot(InSec, OutSec, CutRanges.ToList()));
+        _undoStack.Push(new TimelineSnapshot(InSec, OutSec, CutRanges.ToList(), BlurRegions, AudioTrackLayers.ToArray(), SelectedAudioTrackId));
         var next = _redoStack.Pop();
         InSec = next.InSec;
         OutSec = next.OutSec;
         CutRanges = next.CutRanges;
+        BlurRegions = next.Regions;
+        AudioTrackLayers = next.AudioLayers;
+        SelectedAudioTrackId = next.SelectedTrackId;
         SyncLoopToPlayer();
+        RebuildAudioUiState(refreshPlayerPreview: true);
+        _ = RefreshExternalAudioPreviewsAsync();
         UpdateRangeTextsAndEstimate();
         UpdateAutoFileName();
         NotifyTimelineCommandStates();
-        StatusMessage = "Повторено изменение границ/выреза.";
+        StatusMessage = "Повторено изменение на таймлайне.";
     }
 
     public void MarkOutputNameEdited() => _userEditedFileName = true;
@@ -1121,19 +1908,24 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         var opts = BuildCurrentExportOptions();
         IsFullFileSelected = !HasCutRanges && opts.IsFullFile(CurrentVideo.DurationSec);
-        ModeBadgeText = HasCutRanges
-            ? $"Вырезка середины ({keptSegments.Count} части, точно)"
+        var baseBadge = HasBlur ? "С эффектами" : HasCutRanges
+            ? $"Вырезка середины ({keptSegments.Count} ч.)"
             : (IsFullFileSelected, OptimizeSize) switch
             {
                 (true, true) => "Сжатие всего видео",
-                (true, false) => "Копия всего видео",
+                (true, false) => UseStreamCopy ? "Копия всего видео" : "Перекодирование HQ",
                 (false, true) => "Обрезка + Оптимизация",
                 (false, false) => UseStreamCopy ? "Быстрая обрезка (ключевые кадры)" : "Точная обрезка (HQ)"
             };
 
+        var audioTag = SelectedAudioMode != AudioExportMode.Mute && SelectedAudioLayout == AudioOutputLayout.PreserveSeparateTracks && ActiveAudioTrackCount > 1
+            ? $" · {ActiveAudioTrackCount} дор."
+            : HasAudioFilterEdits ? " · звук" : "";
+        ModeBadgeText = baseBadge + audioTag;
+
         var est = SizeEstimator.Estimate(CurrentVideo, opts);
         SizeEstimateText = HasCutRanges
-            ? $"Итоговая длительность: {Timecode.Format(CurrentVideo.DurationSec, true)} → {Timecode.Format(keptDur, true)} (точное перекодирование)"
+            ? $"Длительность: {Timecode.Format(CurrentVideo.DurationSec, true)} → {Timecode.Format(keptDur, true)} · {est.SummaryText}"
             : est.SummaryText;
     }
 
@@ -1141,7 +1933,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         if (_userEditedFileName || CurrentVideo is null) return;
 
-        var baseName = Path.GetFileNameWithoutExtension(CurrentVideo.FileName);
+        var baseName = Path.GetFileNameWithoutExtension(CurrentVideo.FileName) + (HasBlur ? "_blur" : "");
         if (HasCutRanges)
         {
             OutputFileName = Timecode.SanitizeFileName($"{baseName}_cut");
@@ -1192,11 +1984,30 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         var ext = FormatCompatibility.GetExtension(container, source.Extension);
         var reservedPaths = ExportQueue.Select(q => q.Options.OutputPath);
         var outPath = PathSafety.MakeUniqueOutputPath(targetDir, fileBase, ext, reservedPaths);
-        var selectedAudio = AudioTrackChoices.Where(c => c.IsSelected).Select(c => c.AudioIndex).ToList();
+        var isCurrentSource = string.Equals(CurrentVideo?.FilePath, source.FilePath, StringComparison.OrdinalIgnoreCase);
+        var selectedAudio = isCurrentSource
+            ? AudioTrackGraphBuilder.ResolveActiveLayersFromList(AudioTrackLayers, source.AudioTracks.Count)
+                .Where(t => !t.IsExternal)
+                .Select(t => t.SourceAudioIndex)
+                .ToList()
+            : Enumerable.Range(0, source.AudioTracks.Count).ToList();
+
+        var rawKeptSegments = (isCurrentSource && !forceFullFile && HasCutRanges)
+            ? GetCurrentKeptSegments()
+            : Array.Empty<TimeRange>();
+
+        IReadOnlyList<TimeRange> keptSegments = rawKeptSegments;
+        if (rawKeptSegments.Count == 1)
+        {
+            start = rawKeptSegments[0].StartSec;
+            end = rawKeptSegments[0].EndSec;
+            keptSegments = Array.Empty<TimeRange>();
+        }
 
         return new ExportOptions
         {
             InputPath = source.FilePath,
+            BlurRegions = isCurrentSource ? BlurRegions : [],
             OutputPath = outPath,
             StartSec = start,
             EndSec = end,
@@ -1216,7 +2027,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             PreferHardwareEncoding = _settings.PreferHardwareEncoding,
             TargetSizeMB = (OptimizeSize && IsTargetSizeMode) ? TargetSizeMB : 0,
             AudioMode = SelectedAudioMode,
-            SelectedAudioIndices = selectedAudio
+            SelectedAudioIndices = selectedAudio,
+            KeptSegments = keptSegments,
+            AudioTracks = isCurrentSource ? AudioTrackLayers.ToArray() : Array.Empty<AudioTrackLayer>(),
+            AudioLayout = SelectedAudioLayout
         };
     }
 
@@ -1258,6 +2072,30 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     partial void OnSelectedVideoCodecOptionChanged(ChoiceOption<OutputVideoCodec> value)
     {
+        if (HasBlur && value.Value is OutputVideoCodec.StreamCopy or OutputVideoCodec.HybridCopyVideoMixAudio)
+        {
+            SelectedVideoCodecOption = VideoCodecOptions[0];
+            StatusMessage = "Размытие требует перекодирования. Выбран автоматический кодек.";
+            return;
+        }
+        if (HasCutRanges && value.Value is OutputVideoCodec.StreamCopy or OutputVideoCodec.HybridCopyVideoMixAudio)
+        {
+            SelectedVideoCodecOption = VideoCodecOptions[0];
+            StatusMessage = "Вырезка середины требует перекодирования видео. Выбран автоматический кодек.";
+            return;
+        }
+        if (HasAudioFilterEdits && value.Value == OutputVideoCodec.StreamCopy)
+        {
+            SelectedVideoCodecOption = VideoCodecOptions[0];
+            StatusMessage = "Обрезка аудиодорожек и внешний звук требуют перекодирования аудио.";
+            return;
+        }
+        if (HasTimelineAudioEdits && value.Value == OutputVideoCodec.HybridCopyVideoMixAudio)
+        {
+            SelectedVideoCodecOption = VideoCodecOptions[0];
+            StatusMessage = "Внешний звук и точечное глушение требуют точной синхронизации видео — выбран кодек с перекодированием.";
+            return;
+        }
         ValidateFormatCompatibility();
         UpdateRangeTextsAndEstimate();
     }
@@ -1378,11 +2216,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     partial void OnSelectedAudioModeChanged(AudioExportMode value)
     {
-        OnPropertyChanged(nameof(IsAudioMixAll));
-        OnPropertyChanged(nameof(IsAudioSelected));
+        OnPropertyChanged(nameof(IsAudioLayoutMix));
+        OnPropertyChanged(nameof(IsAudioLayoutSeparate));
         OnPropertyChanged(nameof(IsAudioMute));
         OnPropertyChanged(nameof(HasEmptySelectedAudioWarning));
-        ApplyAudioPreviewToPlayer();
+        RebuildAudioUiState(refreshPlayerPreview: true);
+        UpdateRangeTextsAndEstimate();
+    }
+
+    partial void OnSelectedAudioLayoutChanged(AudioOutputLayout value)
+    {
+        OnPropertyChanged(nameof(IsAudioLayoutMix));
+        OnPropertyChanged(nameof(IsAudioLayoutSeparate));
         UpdateRangeTextsAndEstimate();
     }
 
@@ -1626,75 +2471,48 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                     : $"{p.Percent:0.#}%";
             });
 
-            ExportResult result;
-            if (keptSegments.Count >= 2)
+            if (keptSegments.Count == 1 &&
+                (Math.Abs(keptSegments[0].StartSec - opts.StartSec) > 0.001 || Math.Abs(keptSegments[0].EndSec - opts.EndSec) > 0.001))
             {
-                var muteAllAudio = ExportArgumentBuilder.ResolveAudioIndices(CurrentVideo, opts).Count == 0;
-                var mergeOpts = new MergeOptions
+                opts = new ExportOptions
                 {
-                    Clips = keptSegments.Select(seg => new MergeClipItem
-                    {
-                        FilePath = CurrentVideo.FilePath,
-                        StartSec = seg.StartSec,
-                        EndSec = seg.EndSec,
-                        MuteAudio = muteAllAudio
-                    }).ToList(),
+                    InputPath = opts.InputPath,
+                    BlurRegions = opts.BlurRegions,
                     OutputPath = opts.OutputPath,
-                    PreferFastConcat = false, // Always exact universal mode when cutting out middle ranges
-                    Transition = MergeTransitionType.None,
+                    StartSec = keptSegments[0].StartSec,
+                    EndSec = keptSegments[0].EndSec,
+                    OptimizeSize = opts.OptimizeSize,
+                    UseStreamCopy = opts.UseStreamCopy,
+                    Preset = opts.Preset,
+                    ResolutionCap = opts.ResolutionCap,
                     Container = opts.Container,
-                    VideoCodec = opts.VideoCodec is OutputVideoCodec.StreamCopy or OutputVideoCodec.HybridCopyVideoMixAudio
-                        ? OutputVideoCodec.Auto
-                        : opts.VideoCodec,
+                    VideoCodec = opts.VideoCodec,
                     AudioCodec = opts.AudioCodec,
-                    Preset = opts.OptimizeSize ? opts.Preset : ExportPreset.HighQuality,
                     ResolutionPreset = opts.ResolutionPreset,
                     CustomWidth = opts.CustomWidth,
                     CustomHeight = opts.CustomHeight,
                     FitMode = opts.FitMode,
                     TargetFps = opts.TargetFps,
-                    MuteAudio = muteAllAudio,
-                    PreferHardwareEncoding = opts.PreferHardwareEncoding
+                    HdrMode = opts.HdrMode,
+                    PreferHardwareEncoding = opts.PreferHardwareEncoding,
+                    TargetSizeMB = opts.TargetSizeMB,
+                    AudioMode = opts.AudioMode,
+                    SelectedAudioIndices = opts.SelectedAudioIndices,
+                    KeptSegments = Array.Empty<TimeRange>(),
+                    AudioTracks = opts.AudioTracks,
+                    AudioLayout = opts.AudioLayout
                 };
-                result = await _composeService.MergeAsync(mergeOpts, progress, ct);
             }
-            else
-            {
-                var singleOpts = opts;
-                if (Math.Abs(keptSegments[0].StartSec - opts.StartSec) > 0.001 || Math.Abs(keptSegments[0].EndSec - opts.EndSec) > 0.001)
-                {
-                    singleOpts = new ExportOptions
-                    {
-                        InputPath = opts.InputPath,
-                        OutputPath = opts.OutputPath,
-                        StartSec = keptSegments[0].StartSec,
-                        EndSec = keptSegments[0].EndSec,
-                        OptimizeSize = opts.OptimizeSize,
-                        UseStreamCopy = opts.UseStreamCopy,
-                        Preset = opts.Preset,
-                        ResolutionCap = opts.ResolutionCap,
-                        Container = opts.Container,
-                        VideoCodec = opts.VideoCodec,
-                        AudioCodec = opts.AudioCodec,
-                        ResolutionPreset = opts.ResolutionPreset,
-                        CustomWidth = opts.CustomWidth,
-                        CustomHeight = opts.CustomHeight,
-                        FitMode = opts.FitMode,
-                        TargetFps = opts.TargetFps,
-                        HdrMode = opts.HdrMode,
-                        PreferHardwareEncoding = opts.PreferHardwareEncoding,
-                        TargetSizeMB = opts.TargetSizeMB,
-                        AudioMode = opts.AudioMode,
-                        SelectedAudioIndices = opts.SelectedAudioIndices
-                    };
-                }
-                result = await _exporter.ExportAsync(CurrentVideo, singleOpts, progress, ct);
-            }
+
+            var result = await _exporter.ExportAsync(CurrentVideo, opts, progress, ct);
 
             await _historyStore.AppendAsync(result, ct: CancellationToken.None);
 
             LastExportResult = result;
+            LastExportedFilePaths = [result.OutputPath];
+            LastExportTitleText = "✓ Экспорт завершён";
             HasLastExportResult = true;
+            OnPropertyChanged(nameof(CanPreviewLastExport));
             var saveText = result.SavedPercent > 0 ? $" (−{result.SavedPercent:0.#}%)" : "";
             var gpuTag = result.UsedGpuPipeline ? "GPU" : "CPU/Copy";
             LastExportSummaryText =
@@ -1730,6 +2548,106 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
+    public async Task ExportAudioStemsAsync()
+    {
+        if (CurrentVideo is null || IsLoadingMedia || IsExporting) return;
+
+        var keptSegments = GetCurrentKeptSegments();
+        if (keptSegments.Count == 0)
+        {
+            StatusMessage = "Нечего выгружать: выделенный диапазон пуст.";
+            return;
+        }
+
+        if (ActiveAudioTrackCount == 0)
+        {
+            StatusMessage = "Нет активных аудиодорожек — включите хотя бы одну дорожку.";
+            return;
+        }
+
+        Player.Pause();
+        _exportCts?.Cancel();
+        _exportCts?.Dispose();
+        _exportCts = new CancellationTokenSource();
+        var ct = _exportCts.Token;
+
+        IsExporting = true;
+        NotifyTimelineCommandStates();
+        HasLastExportResult = false;
+        ExportPercent = 0;
+        ExportPhaseText = "Выгрузка аудио по дорожкам...";
+        ExportStatsText = "";
+
+        try
+        {
+            var targetDir = string.IsNullOrWhiteSpace(OutputDirectory)
+                ? RecentClipsService.GetDefaultOutputFolder()
+                : OutputDirectory;
+            var baseName = Timecode.SanitizeFileName(string.IsNullOrWhiteSpace(OutputFileName) ? "clip" : OutputFileName);
+            var stemOpts = new AudioStemExportOptions
+            {
+                VideoInputPath = CurrentVideo.FilePath,
+                OutputDirectory = targetDir,
+                BaseFileName = baseName,
+                KeptVideoSegments = keptSegments,
+                Tracks = AudioTrackLayers.ToArray(),
+                Format = SelectedStemFormatOption.Value,
+                IncludeMixFile = IncludeStemMixFile && ActiveAudioTrackCount >= 2
+            };
+
+            var progress = new Progress<ExportProgress>(p =>
+            {
+                ExportPercent = p.Percent;
+                ExportPhaseText = string.IsNullOrEmpty(p.PhaseMessage) ? "Выгрузка аудиодорожек..." : p.PhaseMessage;
+                ExportStatsText = p.Speed > 0
+                    ? $"{p.Percent:0.#}% · {p.Speed:0.0}×"
+                    : $"{p.Percent:0.#}%";
+            });
+
+            var res = await _stemExporter.ExportStemsAsync(CurrentVideo, stemOpts, progress, ct);
+            var paths = res.Files.Select(f => f.OutputPath).ToArray();
+            var totalMb = res.Files.Sum(f => f.SizeMB);
+
+            LastExportResult = null;
+            LastExportedFilePaths = paths;
+            LastExportTitleText = $"✓ Выгружено аудиофайлов: {res.Files.Count}";
+            CopyButtonText = res.Files.Count > 1
+                ? $"Копировать {res.Files.Count} файла (Ctrl+V)"
+                : "Копировать аудиофайл (Ctrl+V)";
+            LastExportSummaryText =
+                string.Join("\n", res.Files.Select(f => $"• {Path.GetFileName(f.OutputPath)} ({f.SizeMB:0.##} МБ)")) +
+                $"\nГотово за {res.ElapsedSec:0.##} с · всего {totalMb:0.##} МБ";
+            HasLastExportResult = true;
+            OnPropertyChanged(nameof(CanPreviewLastExport));
+            StatusMessage = $"Аудиодорожки сохранены ({res.Files.Count} файл., {totalMb:0.##} МБ за {res.ElapsedSec:0.##} с).";
+        }
+        catch (OperationCanceledException)
+        {
+            StatusMessage = "Выгрузка аудиодорожек отменена.";
+        }
+        catch (FfmpegMissingException missingEx)
+        {
+            RefreshToolStatusSummary();
+            StatusMessage = "Компонент FFmpeg не найден.";
+            if (FfmpegRecoveryRequested is not null)
+                _ = await FfmpegRecoveryRequested.Invoke(missingEx);
+            else
+                ErrorDialogRequested?.Invoke("Требуется компонент FFmpeg", missingEx.Message, missingEx);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("AudioStems", "Audio stems export failed.", ex);
+            StatusMessage = $"Ошибка выгрузки аудио: {ex.Message}";
+            ErrorDialogRequested?.Invoke("Ошибка выгрузки аудиодорожек", ex.Message, ex);
+        }
+        finally
+        {
+            IsExporting = false;
+            NotifyTimelineCommandStates();
+        }
+    }
+
+    [RelayCommand]
     private void CancelExport()
     {
         _exportCts?.Cancel();
@@ -1738,8 +2656,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void RevealLastExport()
     {
-        if (LastExportResult is null) return;
-        var res = WindowsShellHelper.RevealInExplorer(LastExportResult.OutputPath);
+        var target = LastExportResult?.OutputPath ?? LastExportedFilePaths.FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(target)) return;
+        var res = WindowsShellHelper.RevealInExplorer(target);
         if (!res.Success)
             StatusMessage = res.ErrorMessage ?? "Не удалось показать файл в Проводнике.";
     }
@@ -1747,12 +2666,20 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void CopyLastExportToClipboard()
     {
-        if (LastExportResult is null) return;
-        var res = WindowsShellHelper.CopyFileToClipboard(LastExportResult.OutputPath);
+        var targets = LastExportedFilePaths.Count > 0
+            ? LastExportedFilePaths
+            : LastExportResult is not null ? [LastExportResult.OutputPath] : Array.Empty<string>();
+        if (targets.Count == 0) return;
+
+        var res = WindowsShellHelper.CopyFilesToClipboard(targets);
         if (res.Success)
         {
-            CopyButtonText = "✓ Скопировано! Жмите Ctrl+V";
-            StatusMessage = "Файл в буфере обмена — можно вставлять (Ctrl+V) в Telegram или Discord.";
+            CopyButtonText = targets.Count > 1
+                ? $"✓ Скопировано ({targets.Count})! Жмите Ctrl+V"
+                : "✓ Скопировано! Жмите Ctrl+V";
+            StatusMessage = targets.Count > 1
+                ? $"Скопировано {targets.Count} файла в буфер обмена — можно вставлять (Ctrl+V) на дорожки редактора или в Проводник."
+                : "Файл в буфере обмена — можно вставлять (Ctrl+V) в Telegram, Discord или редактор.";
         }
         else
         {
@@ -1783,15 +2710,24 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private void AddCurrentToQueue()
     {
         if (CurrentVideo is null || IsLoadingMedia || IsExporting) return;
-        if (HasCutRanges)
+        if (!HasNonEmptySelection)
         {
-            StatusMessage = "Для вырезки середины используйте прямой экспорт (Ctrl+E) — очередь поддерживает одиночные отрезки.";
+            StatusMessage = "Нечего добавлять в очередь: выделенный диапазон пуст.";
             return;
         }
-        var opts = BuildCurrentExportOptions();
-        var built = ExportArgumentBuilder.Build(CurrentVideo, opts);
-        ExportQueue.Add(new ExportQueueEntry(CurrentVideo, opts, built.ModeLabel));
-        StatusMessage = $"Добавлено в очередь: {Path.GetFileName(opts.OutputPath)} (всего: {ExportQueue.Count})";
+
+        try
+        {
+            var opts = BuildCurrentExportOptions();
+            var built = ExportArgumentBuilder.Build(CurrentVideo, opts);
+            ExportQueue.Add(new ExportQueueEntry(CurrentVideo, opts, built.ModeLabel));
+            StatusMessage = $"Добавлено в очередь: {Path.GetFileName(opts.OutputPath)} (всего: {ExportQueue.Count})";
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("Queue", $"Failed to add current clip to queue: {ex.Message}", ex);
+            StatusMessage = $"Не удалось добавить в очередь: {ex.Message}";
+        }
     }
 
     public async Task EnqueueBatchFilesAsync(IEnumerable<string> filePaths, bool allowRecoveryRetry = true)
@@ -1906,7 +2842,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                     item.IsCompleted = true;
                     item.Status = $"Готово ({res.OutputSizeMB:0.#} МБ, {res.ElapsedSec:0.#} с)";
                     LastExportResult = res;
+                    LastExportedFilePaths = [res.OutputPath];
+                    LastExportTitleText = "✓ Экспорт завершён";
                     HasLastExportResult = true;
+                    OnPropertyChanged(nameof(CanPreviewLastExport));
                     doneCount++;
                     await _historyStore.AppendAsync(res, ct: CancellationToken.None);
                 }
@@ -1951,7 +2890,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public async Task RecordComposeExportAsync(ExportResult res)
     {
         LastExportResult = res;
+        LastExportedFilePaths = [res.OutputPath];
+        LastExportTitleText = "✓ Экспорт завершён";
         HasLastExportResult = true;
+        OnPropertyChanged(nameof(CanPreviewLastExport));
         LastExportSummaryText = $"{res.ModeLabel}: {Path.GetFileName(res.OutputPath)} ({res.OutputSizeMB:0.#} МБ · {Timecode.Format(res.DurationSec)})";
         StatusMessage = $"Композиция сохранена: {Path.GetFileName(res.OutputPath)}";
         await _historyStore.AppendAsync(res, ct: CancellationToken.None);
@@ -1968,6 +2910,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _updateService.Dispose();
         _loadAssetsCts?.Cancel();
         _loadAssetsCts?.Dispose();
+        _extPreviewCts?.Cancel();
+        _extPreviewCts?.Dispose();
+        _throttledPreviewCts?.Cancel();
+        _throttledPreviewCts?.Dispose();
         _exportCts?.Cancel();
         _exportCts?.Dispose();
         Player.Dispose();

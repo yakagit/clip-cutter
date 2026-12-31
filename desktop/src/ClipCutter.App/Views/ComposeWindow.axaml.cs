@@ -27,10 +27,11 @@ public partial class ComposeWindow : Window
         VideoInfo? currentEditorVideo,
         double editorInSec,
         double editorOutSec,
-        Action<ExportResult>? onExportCompleted = null)
+        Action<ExportResult>? onExportCompleted = null,
+        IReadOnlyList<BlurRegion>? regions = null)
     {
         InitializeComponent();
-        var vm = new ComposeViewModel(outputDirectory, preferHardware, currentEditorVideo, editorInSec, editorOutSec);
+        var vm = new ComposeViewModel(outputDirectory, preferHardware, currentEditorVideo, editorInSec, editorOutSec, regions);
         if (onExportCompleted is not null)
             vm.ExportCompleted += onExportCompleted;
         DataContext = vm;
